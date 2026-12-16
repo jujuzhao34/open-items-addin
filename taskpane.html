@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=Edge">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Items</title>
+<link rel="stylesheet" href="taskpane.css">
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="titlebar">
+      <div>
+        <div class="title">Open Items</div>
+        <div class="meta" id="meta">Loading…</div>
+      </div>
+      <button class="icon" id="refresh" title="Refresh">↻</button>
+    </div>
+    <nav id="tabs">
+      <button data-view="new" class="on">New <span class="pill" id="n-new"></span></button>
+      <button data-view="all">All <span class="pill muted" id="n-all"></span></button>
+      <button data-view="drafts">Drafts <span class="pill muted" id="n-drafts"></span></button>
+    </nav>
+  </header>
+  <div id="banner"></div>
+  <main id="main"></main>
+</div>
+<script src="engine.js"></script>
+<script src="excel-host.js"></script>
+<script src="taskpane.js"></script>
+</body>
+</html>
