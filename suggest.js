@@ -95,58 +95,106 @@ const Suggest = (() => {
     return out;
   }
 
-  // ---------- AI drafts (opt-in) ----------
+  // ---------- Claude drafts (opt-in) ----------
   let sdkPromise = null;
   function sdk() {
     if (!sdkPromise) sdkPromise = import("https://esm.sh/@anthropic-ai/sdk").then((m) => m.default || m.Anthropic);
     return sdkPromise;
   }
 
-  async function aiDraft(item, { apiKey, auditor, client }) {
-    if (!apiKey) throw new Error("Add an Anthropic API key in Settings to use AI drafts.");
+  const DRAFT_SCHEMA = {
+    type: "object",
+    additionalProperties: false,
+    required: ["reply", "before_posting", "questions", "confidence"],
+    properties: {
+      reply: { type: "string", description: "The reply text to post, without any date/initials prefix." },
+      before_posting: { type: "array", items: { type: "string" }, description: "Concrete things the team must do or attach before posting (e.g. upload a file). Empty if none." },
+      questions: { type: "array", items: { type: "string" }, description: "Facts the team must confirm because they are not in the workbook, notes or key facts. Empty if none." },
+      confidence: { type: "string", enum: ["high", "medium", "low"] },
+    },
+  };
+
+  /** Compact, deterministic text version of every request in the workbook (cached across drafts). */
+  function workbookContext(items, { auditor, client }) {
+    const cut = (t, n) => (t && t.length > n ? t.slice(0, n) + "…" : t || "");
+    const bySheet = {};
+    for (const i of items) (bySheet[i.sheet] = bySheet[i.sheet] || []).push(i);
+    return Object.entries(bySheet).map(([sheet, list]) => `## ${sheet}\n` + list.sort((a, b) => a.row - b.row).map((i) =>
+      [`[row ${i.row}]`, i.fund && `Fund: ${i.fund}`, i.topic && `Topic: ${i.topic}`, i.date && `Date: ${i.date}`, i.status && `Status: ${i.status}`,
+        `Request: ${cut(i.title, 500)}`,
+        i.aud && i.aud !== i.title && `${auditor}: ${cut(i.aud, 500)}`,
+        i.cli && `${client}: ${cut(i.cli, 500)}`].filter(Boolean).join(" | ")).join("\n")).join("\n\n");
+  }
+
+  async function aiDraft(item, { apiKey, auditor, client, items, notes, facts }) {
+    if (!apiKey) throw new Error("Add an Anthropic API key in Settings to use Claude drafts.");
     const Anthropic = await sdk();
     const anthropic = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
-    const examples = rank(item, { limit: 6, excludeRef: item.ref });
-    const prompt = [
-      `You draft short replies from the ${client} finance team to their external auditor (${auditor}) on an audit "open items" request list.`,
-      `Write the reply to the request below in the same voice and style as the team's past replies (examples follow).`,
-      `Rules: 1-3 sentences, plain text, no greeting or sign-off, no "${client} m/d:" prefix (it is added automatically).`,
-      `Do not invent facts, dates, amounts, file names or locations. Where a specific detail is needed, write a placeholder in square brackets, e.g. [folder name] or [date].`,
-      `If the request repeats something already answered in the existing ${client} comments, say so briefly.`,
+    const examples = rank(item, { limit: 6, excludeRef: item.ref, min: 0.15 });
+
+    // Stable part first (cached): role, rules, team notes, the whole list.
+    const system = [
+      { type: "text", text: [
+        `You help the ${client} finance team answer their external auditor (${auditor}) on an audit "open items" request list kept in a shared Excel workbook.`,
+        `You draft the ${client} team's reply to one request at a time. The team reviews every draft before it is posted into the workbook.`,
+        "",
+        "How to write the reply:",
+        `- Write as the ${client} team, to ${auditor}: brief, factual, polite, the way an accountant writes in a shared tracker. Usually 1-3 sentences. No greeting or sign-off, and no "${client} m/d:" prefix (added automatically).`,
+        "- Use only facts from the workbook, the team notes and the key facts provided. Never invent dates, amounts, file names, folder names or people.",
+        "- When a specific fact is needed but unknown, put a short placeholder in square brackets, e.g. [folder name], and list what must be confirmed in `questions`.",
+        "- If the workbook shows the request was already answered or supported (on this row or another row/tab), say so and point to where.",
+        `- If ${auditor} is following up on an earlier ${client} reply, answer the follow-up specifically.`,
+        "- Put actions the team must take before posting (e.g. upload the bank statements) in `before_posting`.",
+        "- confidence: high = the reply only uses facts you were given; medium = it has placeholders or assumptions; low = you could not tell what is needed.",
+      ].join("\n") },
+      { type: "text", text: `TEAM NOTES (standing facts from the ${client} team)\n${(notes || "").trim() || "(none)"}` },
+      { type: "text", text: `THE FULL OPEN ITEMS LIST (all tabs, current state)\n\n${workbookContext(items, { auditor, client })}`, cache_control: { type: "ephemeral" } },
+    ];
+    const user = [
+      `Draft the ${client} reply for this request.`,
       "",
-      "REQUEST",
+      `Location: ${item.sheet}, row ${item.row}`,
       `Fund: ${item.fund || "-"}`,
-      `Area: ${item.topic || "-"}`,
+      `Topic: ${item.topic || "-"}`,
+      `Status: ${item.status || "-"}`,
       `Request: ${item.title}`,
       item.aud && item.aud !== item.title ? `${auditor} comments: ${item.aud}` : "",
       item.cli ? `Existing ${client} comments: ${item.cli}` : "",
+      item.change && item.change.details.length ? `What just changed: ${item.change.details.map((d) => `${d.column}: "${d.before}" -> "${d.after}"`).join("; ")}` : "",
       "",
-      "PAST REPLIES TO SIMILAR REQUESTS",
-      ...(examples.length ? examples.map((e, n) => `${n + 1}. Request: ${e.q}\n   Reply: ${e.a}`) : ["(none yet)"]),
+      `KEY FACTS FROM THE TEAM FOR THIS REPLY: ${(facts || "").trim() || "(none given)"}`,
       "",
-      "Reply with only the draft text.",
-    ].filter((l) => l !== null).join("\n");
+      "Past replies to similar requests (for tone and wording only; they may be about different items):",
+      ...(examples.length ? examples.map((e, n) => `${n + 1}. Request: ${e.q}\n   Reply: ${e.a}`) : ["(none)"]),
+    ].filter((l) => l !== "").join("\n");
 
     let resp;
     try {
       resp = await anthropic.beta.messages.create({
         model: "claude-opus-5-5",
-        max_tokens: 2000,
-        output_config: { effort: "low" },
+        max_tokens: 8000,
+        output_config: { effort: "medium", format: { type: "json_schema", schema: DRAFT_SCHEMA } },
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",
-        messages: [{ role: "user", content: prompt }],
+        system,
+        messages: [{ role: "user", content: user }],
       });
     } catch (e) {
       if (e instanceof Anthropic.AuthenticationError) throw new Error("The Anthropic API key was rejected. Check it in Settings.");
+      if (e instanceof Anthropic.PermissionDeniedError) throw new Error("This Anthropic API key isn't allowed to use this model.");
       if (e instanceof Anthropic.RateLimitError) throw new Error("Anthropic rate limit reached. Try again in a minute.");
       if (e instanceof Anthropic.APIConnectionError) throw new Error("Couldn't reach Anthropic. Check the internet connection.");
       if (e instanceof Anthropic.APIError) throw new Error(`Anthropic API error ${e.status || ""}: ${e.message}`);
       throw e;
     }
-    if (resp.stop_reason === "refusal") throw new Error("The AI declined to draft this one. Use a suggestion or write it manually.");
-    return resp.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    if (resp.stop_reason === "refusal") throw new Error("Claude declined to draft this one. Write it manually.");
+    if (resp.stop_reason === "max_tokens") throw new Error("Claude's answer was cut off. Try again.");
+    const text = resp.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+    let out;
+    try { out = JSON.parse(text); } catch (e) { throw new Error("Claude's answer couldn't be read. Try again."); }
+    if (typeof out.reply !== "string" || !Array.isArray(out.before_posting) || !Array.isArray(out.questions)) throw new Error("Claude's answer was incomplete. Try again.");
+    return { reply: out.reply.trim(), todo: out.before_posting, questions: out.questions, confidence: out.confidence, usage: resp.usage };
   }
 
-  return { STRONG, learn, harvest, forget, count, rank, cleanResponse, aiDraft };
+  return { STRONG, learn, harvest, forget, count, rank, cleanResponse, aiDraft, workbookContext };
 })();

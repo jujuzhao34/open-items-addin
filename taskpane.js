@@ -16,7 +16,7 @@
     current: null, items: [], snap: null, reviewedAt: null, firstRun: false, removed: 0,
     drafts: {}, draftMeta: {}, targets: {}, posted: {}, confirming: null, batchConfirm: false,
     busy: false, dirty: false, loadedAt: null, aiBusy: new Set(), autoTried: new Set(),
-    settings: { autoSuggest: true, ai: false, apiKey: "" },
+    settings: { autoSuggest: true, ai: false, apiKey: "", notes: "" }, facts: {}, progress: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -115,8 +115,14 @@
   async function aiFill(i, { quiet = false } = {}) {
     S.aiBusy.add(i.id); render();
     try {
-      const text = await Suggest.aiDraft({ ...i, ref: refOf(i) }, { apiKey: S.settings.apiKey, auditor: AUD, client: CLI });
-      if (text) setDraft(i.id, text, "ai");
+      const r = await Suggest.aiDraft({ ...i, ref: refOf(i) }, {
+        apiKey: S.settings.apiKey, auditor: AUD, client: CLI, items: S.items, notes: S.settings.notes, facts: S.facts[i.id],
+      });
+      if (r.reply) {
+        setDraft(i.id, r.reply, "ai");
+        Object.assign(S.draftMeta[i.id], { todo: r.todo, questions: r.questions, confidence: r.confidence });
+        saveDrafts();
+      }
       return true;
     } catch (e) {
       if (!quiet) banner(esc(e.message), "err");
@@ -129,9 +135,11 @@
   /** Fill drafts for the given requests (skips ones that already have a draft). */
   async function suggestFor(items, { quiet = false } = {}) {
     const todo = items.filter((i) => i.targets.length && !hasDraft(i.id));
-    let local = 0, ai = 0, failed = null;
+    let local = 0, ai = 0, failed = null, n = 0;
     for (const i of todo) {
+      n++;
       if (S.settings.ai && S.settings.apiKey) {
+        banner(`Drafting ${n} of ${todo.length} with Claude…`, "info");
         const r = await aiFill(i, { quiet: true });
         if (r === true) { ai++; continue; }
         failed = failed || r;
@@ -141,8 +149,8 @@
     }
     render();
     if (!quiet || ai || local) {
-      const n = ai + local;
-      const msg = n ? `Suggested ${n} draft${n === 1 ? "" : "s"}${ai && local ? ` (${ai} by AI, ${local} from past replies)` : ai ? " with AI" : " from past replies"}. Review them in <b>Drafts</b> before posting.`
+      n = ai + local;
+      const msg = n ? `Drafted ${n} repl${n === 1 ? "y" : "ies"}${ai && local ? ` (${ai} by Claude, ${local} from past replies)` : ai ? " with Claude" : " from past replies"}. Review them in <b>Drafts</b> before posting.`
         : "No close matches in past replies for these requests. Open a request to see partial matches" + (S.settings.ai ? "." : ", or turn on AI drafts in Settings.");
       banner(msg + (failed ? ` AI problem: ${esc(failed)}` : ""), failed ? "warn" : "info");
     }
@@ -250,9 +258,9 @@
     if (i.change) b += `<span class="badge ${CHANGE[i.change.type][1]}">${CHANGE[i.change.type][0]}</span>`;
     if (hasDraft(i.id)) {
       const src = (S.draftMeta[i.id] || {}).source;
-      b += src === "ai" ? `<span class="badge b-draft">AI draft</span>` : src === "library" ? `<span class="badge b-draft">Suggested</span>` : `<span class="badge b-draft">Draft</span>`;
+      b += src === "ai" ? `<span class="badge b-draft">Claude draft</span>` : src === "library" ? `<span class="badge b-draft">Suggested</span>` : `<span class="badge b-draft">Draft</span>`;
     }
-    if (S.aiBusy.has(i.id)) b += `<span class="badge b-fyi">Drafting…</span>`;
+    if (S.aiBusy.has(i.id)) b += `<span class="badge b-fyi">Claude is drafting…</span>`;
     if (S.posted[i.id]) b += `<span class="badge b-posted">Replied</span>`;
     return b;
   }
@@ -280,7 +288,7 @@
       const rec = OI.recent(S.items, RECENT_DAYS).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
       html += `<div class="banner info" style="margin:0 0 10px">First time on this workbook, so the current state is saved as the starting point. From now on, anything ${esc(AUD)} adds will show up here.</div>`;
       html += `<div class="toolbar"><span class="sub grow">Requests from the last ${RECENT_DAYS} days (${rec.length})</span>
-        ${rec.some((i) => i.targets.length && !hasDraft(i.id)) ? `<button data-suggest-recent>✦ Suggest replies</button>` : ""}</div>`;
+        ${rec.some((i) => i.targets.length && !hasDraft(i.id)) ? `<button data-suggest-recent>✦ ${S.settings.ai ? "Draft with Claude" : "Suggest replies"}</button>` : ""}</div>`;
       html += rec.map((i) => card(i, { review: false })).join("") || `<div class="empty">No requests dated in the last ${RECENT_DAYS} days.</div>`;
       return html;
     }
@@ -292,7 +300,7 @@
     const canSuggest = reqs.some((i) => i.targets.length && !hasDraft(i.id));
     html += `<div class="toolbar"><span class="sub grow">${reqs.length} new request${reqs.length === 1 ? "" : "s"} or follow-up${reqs.length === 1 ? "" : "s"}${fyi.length ? `, ${fyi.length} other update${fyi.length === 1 ? "" : "s"}` : ""}</span>
       <button class="primary" data-ackall>Mark all reviewed</button></div>`;
-    if (canSuggest) html += `<div class="toolbar"><button data-suggest-new>✦ Suggest replies for new requests</button></div>`;
+    if (canSuggest) html += `<div class="toolbar"><button data-suggest-new>✦ ${S.settings.ai ? "Draft replies with Claude" : "Suggest replies"} for new requests</button></div>`;
     html += reqs.map((i) => card(i, { review: true })).join("");
     if (fyi.length) html += `<div class="sub" style="margin:12px 0 6px">Other updates</div>` + fyi.map((i) => card(i, { review: true })).join("");
     return html;
@@ -366,17 +374,38 @@
         <div class="draftline"><span class="col">Draft reply</span>${esc(S.drafts[i.id])}</div></div>`).join("");
   }
 
+  function renderClaude(i) {
+    if (!S.settings.ai) return `<div class="hint">Tip: turn on <b>Claude drafts</b> in Settings (⚙) and Claude will write this reply for you.</div>`;
+    const busy = S.aiBusy.has(i.id);
+    const meta = S.draftMeta[i.id] || {};
+    const has = hasDraft(i.id) && meta.source === "ai";
+    return `<div class="claude">
+      <label class="sub" for="facts">Key facts for Claude (optional)</label>
+      <input id="facts" data-id="${esc(i.id)}" value="${esc(S.facts[i.id] || "")}" placeholder="e.g. uploaded Q3 GL to Open Items Support yesterday">
+      <div class="row-actions"><button class="primary" data-ai="${esc(i.id)}" ${busy ? "disabled" : ""}>${busy ? "✦ Claude is drafting…" : has ? "✦ Redraft with Claude" : "✦ Draft with Claude"}</button></div>
+    </div>`;
+  }
+
+  function renderClaudeNotes(i) {
+    const m = S.draftMeta[i.id] || {};
+    if (m.source !== "ai" || !hasDraft(i.id)) return "";
+    const conf = { high: ["b-posted", "High confidence"], medium: ["b-draft", "Check the details"], low: ["b-new", "Low confidence"] }[m.confidence] || ["b-fyi", ""];
+    return `<div class="claude-notes"><span class="badge ${conf[0]}">${conf[1]}</span>
+      ${(m.todo || []).length ? `<div class="cn-h">Before posting</div><ul>${m.todo.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+      ${(m.questions || []).length ? `<div class="cn-h">To confirm</div><ul>${m.questions.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+    </div>`;
+  }
+
   function renderSuggestions(i) {
     const list = Suggest.rank(i, { limit: 3, excludeRef: refOf(i) });
-    const ai = S.settings.ai;
-    const aiBtn = ai ? `<button data-ai="${esc(i.id)}" ${S.aiBusy.has(i.id) ? "disabled" : ""}>${S.aiBusy.has(i.id) ? "✦ Drafting…" : "✦ Draft with AI"}</button>` : "";
-    if (!list.length && !ai) return `<div class="sub" style="margin-bottom:8px">No similar past replies yet. They're learned from the ${esc(CLI)} comments in this and other workbooks you open, and from replies you post.</div>`;
-    return `<div class="suggest"><div class="suggest-head"><span>Suggested replies</span>${aiBtn}</div>
-      ${list.map((s, n) => `<div class="sugg">
+    if (!list.length) return S.settings.ai ? "" : `<div class="sub" style="margin-bottom:8px">No similar past replies yet.</div>`;
+    const inner = `${list.map((s, n) => `<div class="sugg">
         <div class="sugg-text">${esc(s.a)}</div>
         <div class="sugg-from"><span class="badge ${s.score >= Suggest.STRONG ? "b-posted" : "b-fyi"}">${s.score >= Suggest.STRONG ? "Close match" : "Partial match"}</span> Used for: “${esc(s.q.length > 110 ? s.q.slice(0, 110) + "…" : s.q)}” <span>· ${esc(s.src || "")}</span></div>
-        <button class="link" data-use="${esc(i.id)}" data-n="${n}">Use this</button></div>`).join("") || `<div class="sub">No similar past replies found.</div>`}
-      </div>`;
+        <button class="link" data-use="${esc(i.id)}" data-n="${n}">Use this</button></div>`).join("")}`;
+    return S.settings.ai
+      ? `<details class="suggest"><summary class="suggest-head" style="cursor:pointer">Similar past replies (${list.length})</summary>${inner}</details>`
+      : `<div class="suggest"><div class="suggest-head"><span>Suggested replies</span></div>${inner}</div>`;
   }
 
   function renderDetail(i) {
@@ -391,15 +420,18 @@
     if (!i.targets.length) {
       composer = `<div class="sub">This tab has no ${esc(CLI)} comment column, so replies can't be posted here. Reply in the sheet directly.</div>`;
     } else if (S.confirming === i.id) {
-      composer = `<div class="confirm"><p><b>Post this reply to ${esc(AUD)}'s file?</b><br>It will be added to <b>${esc(target)}</b> on ${esc(shortSheet(i.sheet))}, row ${i.row}. Everyone with access to the file will see it.</p>
+      const todo = (meta.todo || []).length ? `<p style="margin-top:6px"><b>Done these?</b></p><ul style="margin:0 0 8px;padding-left:18px">${meta.todo.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+      const placeholder = /\[[^\]]+\]/.test(draft) ? `<p style="color:var(--open)"><b>The reply still has a [placeholder] in it.</b></p>` : "";
+      composer = `<div class="confirm"><p><b>Post this reply to ${esc(AUD)}'s file?</b><br>It will be added to <b>${esc(target)}</b> on ${esc(shortSheet(i.sheet))}, row ${i.row}. Everyone with access to the file will see it.</p>${todo}${placeholder}
         <div class="preview">${existing ? esc(existing) + "\n" : ""}<span class="add">${esc(OI.appendReply("", draft))}</span></div>
         <div class="row-actions"><button class="primary" data-confirm="${esc(i.id)}" ${S.busy ? "disabled" : ""}>${S.busy ? "Posting…" : "Yes, post it"}</button>
         <button data-cancel ${S.busy ? "disabled" : ""}>Cancel</button></div></div>`;
     } else {
-      const note = meta.source === "ai" ? "Drafted by AI from similar past replies. Check names, dates and folders before posting."
+      const note = meta.source === "ai" ? ""
         : meta.source === "library" ? "Copied from a past reply to a similar request. Edit it to fit this one before posting." : "";
-      composer = `${renderSuggestions(i)}
+      composer = `${renderClaude(i)}${renderSuggestions(i)}
         ${note ? `<div class="hint">${note}</div>` : ""}
+        ${renderClaudeNotes(i)}
         <textarea id="draft" data-id="${esc(i.id)}" placeholder="Type your reply to ${esc(AUD)}…">${esc(draft)}</textarea>
         ${i.targets.length > 1 ? `<div class="field">Add to column <select id="target">${i.targets.map((t) => `<option ${t === target ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>` : `<div class="field">Will be added to: <b style="color:var(--ink)">${esc(target)}</b></div>`}
         ${draft.trim() ? `<div class="preview">${existing ? esc(existing) + "\n" : ""}<span class="add">${esc(OI.appendReply("", draft))}</span></div>` : ""}
@@ -425,20 +457,21 @@
 
   function renderSettings() {
     const st = S.settings;
-    return `<div class="section"><h3>Suggested replies</h3>
-        <label class="check"><input type="checkbox" id="set-auto" ${st.autoSuggest ? "checked" : ""}> Automatically draft replies for new requests</label>
-        <div class="sub" style="margin-top:6px">Drafts are never posted on their own. They wait in <b>Drafts</b> until you post them.</div></div>
-      <div class="section"><h3>Past replies library</h3>
-        <div class="body"><b>${Suggest.count()}</b> past replies learned.</div>
-        <div class="sub" style="margin:6px 0">They're picked up automatically from the ${esc(CLI)} comments in every workbook you open with this panel, plus every reply you post. To teach it more, open an older list (for example last year's PBC list), open this panel there, and click:</div>
-        <div class="row-actions"><button data-learn>Learn from this workbook</button><button class="link" data-forget>Clear library</button></div>
-        <div class="sub" style="margin-top:6px">Stored on this computer only.</div></div>
-      <div class="section"><h3>AI drafts (optional)</h3>
-        <label class="check"><input type="checkbox" id="set-ai" ${st.ai ? "checked" : ""}> Use Claude (Anthropic) to write drafts</label>
-        <div class="hint" style="margin-top:8px">When this is on, the request text, ${esc(AUD)}'s comments and similar past replies are sent to Anthropic's API to write each draft. Check that your firm is OK with that before turning it on.</div>
+    return `<div class="section"><h3>Claude drafts</h3>
+        <label class="check"><input type="checkbox" id="set-ai" ${st.ai ? "checked" : ""}> Let Claude (Anthropic) write reply drafts</label>
+        <div class="hint" style="margin-top:8px">Claude reads the whole open items list (every tab) plus the notes below to write each draft, so that text is sent to Anthropic's API. Check that your firm is OK with that before turning it on. Nothing is ever posted without your confirmation.</div>
         <div class="field" style="display:block;margin-top:8px">Anthropic API key<br>
-          <input type="password" id="set-key" value="${esc(st.apiKey)}" placeholder="sk-ant-…" autocomplete="off" style="width:100%;margin-top:4px;border:1px solid var(--line);border-radius:6px;padding:5px 8px"></div>
-        <div class="sub" style="margin-top:6px">Get a key at console.anthropic.com (set a monthly spend limit there). It's saved on this computer only.</div></div>`;
+          <input type="password" id="set-key" value="${esc(st.apiKey)}" placeholder="sk-ant-…" autocomplete="off" class="wide"></div>
+        <div class="sub" style="margin-top:4px">Create one at console.anthropic.com and set a monthly spend limit there. Saved on this computer only. A draft typically costs a few cents.</div>
+        <div class="field" style="display:block;margin-top:10px">Team notes for Claude (standing facts it can rely on)<br>
+          <textarea id="set-notes" class="wide" style="min-height:110px" placeholder="e.g.&#10;Support goes in the Open Items Supports folder on ${esc(AUD)}'s SharePoint, one subfolder per fund.&#10;SALY = same as last year; refer ${esc(AUD)} to prior-year documents.&#10;Bank and brokerage statements are usually available by the 10th of the next month.">${esc(st.notes || "")}</textarea></div></div>
+      <div class="section"><h3>Automatic drafts</h3>
+        <label class="check"><input type="checkbox" id="set-auto" ${st.autoSuggest ? "checked" : ""}> Draft replies automatically when new requests arrive</label>
+        <div class="sub" style="margin-top:6px">${st.ai ? "Claude drafts each new request." : "Without Claude, only requests that closely match a past reply get a draft."} Drafts wait in <b>Drafts</b> until you post them.</div></div>
+      <div class="section"><h3>Past replies</h3>
+        <div class="body"><b>${Suggest.count()}</b> past replies learned${st.ai ? " (Claude uses them as examples of your tone)" : ""}.</div>
+        <div class="sub" style="margin:6px 0">Learned automatically from the ${esc(CLI)} comments in workbooks you open with this panel and from replies you post. To add an older list, open it, open this panel and click:</div>
+        <div class="row-actions"><button data-learn>Learn from this workbook</button><button class="link" data-forget>Clear</button></div></div>`;
   }
 
   // ---------- events ----------
@@ -499,13 +532,15 @@
       $("list").innerHTML = listHtml(filteredAll());
     }
     if (e.target.id === "set-key") { S.settings.apiKey = e.target.value.trim(); saveSettings(); }
+    if (e.target.id === "set-notes") { S.settings.notes = e.target.value; saveSettings(); }
+    if (e.target.id === "facts") { S.facts[e.target.dataset.id] = e.target.value; store.set("facts", S.facts); }
   });
 
   document.addEventListener("change", (e) => {
     if (e.target.id === "sf") { S.stateFilter = e.target.value; render(); }
     if (e.target.id === "target") { S.targets[S.detail] = e.target.value; store.set("targets", S.targets); render(); }
     if (e.target.id === "set-auto") { S.settings.autoSuggest = e.target.checked; saveSettings(); }
-    if (e.target.id === "set-ai") { S.settings.ai = e.target.checked; saveSettings(); }
+    if (e.target.id === "set-ai") { S.settings.ai = e.target.checked; saveSettings(); render(); }
   });
 
   // Live updates: re-read when the workbook changes (debounced). Don't interrupt typing.
@@ -530,6 +565,7 @@
     S.draftMeta = store.get("draftMeta", {});
     S.targets = store.get("targets", {});
     S.posted = store.get("posted", {});
+    S.facts = store.get("facts", {});
     Host.onChange(onWorkbookChange);
     load();
   });
