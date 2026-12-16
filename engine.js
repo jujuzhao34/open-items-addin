@@ -245,6 +245,26 @@ const OI = (() => {
     return n;
   }
 
+  /**
+   * The item's most recent date, as YYYY-MM-DD, for sorting: the later of its Date column and the
+   * dates the auditor starts comment lines with ("11/19 - Please provide…"). Dates mentioned inside
+   * the text ("dated 12/16/2022") don't count. "" when it has none.
+   */
+  function latestDate(i, today = new Date()) {
+    let best = /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : "";
+    const re = /^[ \t]*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?![\d/])/gm;
+    let m;
+    while ((m = re.exec(i.aud || ""))) {
+      const mo = Number(m[1]), da = Number(m[2]);
+      if (mo < 1 || mo > 12 || da < 1 || da > 31) continue;
+      let y = m[3] ? Number(m[3].length === 2 ? "20" + m[3] : m[3]) : today.getFullYear();
+      if (!m[3] && new Date(y, mo - 1, da) > today) y--;
+      const iso = `${y}-${String(mo).padStart(2, "0")}-${String(da).padStart(2, "0")}`;
+      if (iso > best) best = iso;
+    }
+    return best;
+  }
+
   /** Items whose request date or dated auditor comment falls within the last `days` days. */
   function recent(items, days, today = new Date()) {
     const since = new Date(today.getTime() - days * 86400000);
@@ -270,7 +290,7 @@ const OI = (() => {
   }
 
   return { cfg, configure, clean, columnSide, isHeaderRow, parseSheet, parseWorkbook, buildItems, removedCount,
-    recent, appendReply, stamp, colLetter, describe };
+    recent, latestDate, appendReply, stamp, colLetter, describe };
 })();
 
 if (typeof module !== "undefined") module.exports = OI;

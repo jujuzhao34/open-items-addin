@@ -1,6 +1,5 @@
 /* Open Items task pane UI. Uses window.Host (Excel or a test mock) and OI (engine.js). */
 (() => {
-  const RECENT_DAYS = 14;
   const STATE_LABEL = { open: "Open", review: "Under review", closed: "Closed", none: "No status" };
   // Auditor / client names come from the manifest's URL settings.
   const PARAMS = new URLSearchParams(location.search);
@@ -14,7 +13,7 @@
   const FC_STATUS = { todo: "To do", progress: "In progress", waiting: `Waiting on ${AUD}`, done: "Done" };
 
   const S = {
-    view: "new", detail: null, q: "", stateFilter: "active",
+    view: "new", detail: null, q: "", stateFilter: "active", sort: "newest",
     current: null, items: [], snap: null, reviewedAt: null, firstRun: false, removed: 0,
     drafts: {}, targets: {}, posted: {}, fc: {}, confirming: null, batchConfirm: false,
     busy: false, dirty: false, loadedAt: null,
@@ -196,7 +195,13 @@
   }
 
   function loc(i) {
-    return `<button class="link loc" data-goto="${esc(i.id)}" title="Show this row in Excel">${esc(shortSheet(i.sheet))}, row ${i.row}</button>${i.date ? `<span class="loc">· ${esc(i.date)}</span>` : ""}`;
+    return `<button class="link loc" data-goto="${esc(i.id)}" title="Show this row in Excel">${esc(shortSheet(i.sheet))}, row ${i.row}</button>${i.date ? `<span class="loc">· ${esc(i.date)}</span>` : ""}${latestNote(i)}`;
+  }
+
+  // When the auditor followed up after the request date, show that date: it's what "Most recent" sorts by.
+  function latestNote(i) {
+    const d = OI.latestDate(i);
+    return d && d !== i.date ? `<span class="loc">· ${esc(AUD)} follow-up ${esc(d)}</span>` : "";
   }
 
   function diffBox(i) {
@@ -216,11 +221,8 @@
   function renderNew(newItems) {
     let html = "";
     if (S.firstRun) {
-      const rec = OI.recent(S.items, RECENT_DAYS).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-      html += `<div class="banner info" style="margin:0 0 10px">First time on this workbook, so the current state is saved as the starting point. From now on, anything ${esc(AUD)} adds will show up here.</div>`;
-      html += `<div class="sub" style="margin-bottom:8px">Requests from the last ${RECENT_DAYS} days (${rec.length})</div>`;
-      html += rec.map((i) => card(i, { review: false })).join("") || `<div class="empty">No requests dated in the last ${RECENT_DAYS} days.</div>`;
-      return html;
+      return `<div class="banner info" style="margin:0 0 10px">First time on this workbook, so the current state is saved as the starting point. From now on, anything ${esc(AUD)} adds will show up here.</div>
+        <div class="empty">To see every request, newest first, open <button class="link" data-view="all">All</button>.</div>`;
     }
     if (!newItems.length) {
       return `<div class="empty"><div class="big">✓</div>Nothing new since you last reviewed.<div class="sub">${esc(fmtWhen(S.reviewedAt))}</div></div>` +
@@ -250,20 +252,28 @@
       </div></div>`;
   }
 
+  /** Newest / oldest by the item's latest date (undated items last), or the sheet's own order. */
+  function sorted(items) {
+    if (S.sort === "sheet") return items;
+    const dir = S.sort === "oldest" ? 1 : -1;
+    return items.map((i, n) => ({ i, n, d: OI.latestDate(i) }))
+      .sort((a, b) => (!a.d - !b.d) || (a.d && b.d && a.d !== b.d ? dir * a.d.localeCompare(b.d) : a.n - b.n))
+      .map((x) => x.i);
+  }
+
   function filteredAll() {
     const q = S.q.trim().toLowerCase();
-    return S.items.filter((i) => {
+    return sorted(S.items.filter((i) => {
       const f = S.stateFilter;
       if (f === "active" && (i.state === "closed" || i.state === "none")) return false;
       if (["open", "review", "closed"].includes(f) && i.state !== f) return false;
-      if (f === "recent" && !OI.recent([i], RECENT_DAYS).length) return false;
       if (f.startsWith("fc:") && (f === "fc:none" ? !!S.fc[i.id] : S.fc[i.id] !== f.slice(3))) return false;
       if (q) {
         const hay = [i.fund, i.topic, i.title, i.status, i.sheet, S.drafts[i.id], ...i.cells.map((c) => c[1])].join(" ").toLowerCase();
         if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
       }
       return true;
-    });
+    }));
   }
 
   function renderAll() {
@@ -271,9 +281,10 @@
     const opt = (v, l) => `<option value="${v}" ${S.stateFilter === v ? "selected" : ""}>${l}</option>`;
     return `<div class="toolbar">
         <input type="search" id="q" placeholder="Search…" value="${esc(S.q)}">
-        <select id="sf">${opt("active", "Not closed")}${opt("recent", `Last ${RECENT_DAYS} days`)}${opt("open", "Open")}${opt("review", "Under review")}${opt("closed", "Closed")}${opt("all", "Everything")}<option disabled>── Your status ──</option>${opt("fc:none", "No status yet")}${Object.entries(FC_STATUS).map(([k, l]) => opt("fc:" + k, l)).join("")}</select>
+        <select id="sf">${opt("active", "Not closed")}${opt("open", "Open")}${opt("review", "Under review")}${opt("closed", "Closed")}${opt("all", "Everything")}<option disabled>── Your status ──</option>${opt("fc:none", "No status yet")}${Object.entries(FC_STATUS).map(([k, l]) => opt("fc:" + k, l)).join("")}</select>
       </div>
-      <div class="sub" style="margin-bottom:8px">${rows.length} item${rows.length === 1 ? "" : "s"}</div>
+      <div class="toolbar"><span class="sub grow">${rows.length} item${rows.length === 1 ? "" : "s"}</span>
+        <label class="sub" for="sort">Sort</label><select id="sort">${[["newest", "Most recent first"], ["oldest", "Least recent first"], ["sheet", "Sheet order"]].map(([v, l]) => `<option value="${v}" ${S.sort === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div id="list">${listHtml(rows)}</div>`;
   }
 
@@ -396,6 +407,7 @@
 
   document.addEventListener("change", (e) => {
     if (e.target.id === "sf") { S.stateFilter = e.target.value; render(); }
+    if (e.target.id === "sort") { S.sort = e.target.value; localStorage.setItem("oi.v1.sort", S.sort); render(); }
     if (e.target.id === "target") { S.targets[S.detail] = e.target.value; store.set("targets", S.targets); render(); }
   });
 
@@ -420,6 +432,7 @@
     S.targets = store.get("targets", {});
     S.posted = store.get("posted", {});
     S.fc = store.get("fcStatus", {});
+    S.sort = localStorage.getItem("oi.v1.sort") || "newest";
     Host.onChange(onWorkbookChange);
     load();
   });
