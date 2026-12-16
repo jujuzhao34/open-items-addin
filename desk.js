@@ -53,7 +53,7 @@
       <div class="section desk-intro"><h3>How to use this window</h3>
         <div class="body">Open Claude in Chrome on this window, paste the prompt below and press Enter. Claude types a draft and notes for each request; they save to the Open Items panel in Excel. Nothing is posted: review and post from the panel's <b>Drafts</b> tab.</div>
         <div class="row-actions"><button class="primary" id="copy">Copy prompt</button><span class="sub" id="copied"></span></div>
-        <pre class="prompt">${esc(D.prompt.replace(/1\. In the Excel tab[\s\S]*?"Claude" tab\./, "1. You are on the Claude workspace window for the Open Items panel."))}</pre></div>
+        <pre class="prompt">${esc(D.prompt)}</pre></div>
       <section class="section" aria-label="Instructions for Claude"><h3>Instructions for Claude</h3><pre class="prompt">${esc(D.rules)}
 - Write the reply in the "Draft reply" box, and the to-dos, things to confirm and your confidence (high / medium / low) in the "Notes for reviewer" box.
 - Never edit the spreadsheet and never click Post. The team posts the replies.</pre></section>

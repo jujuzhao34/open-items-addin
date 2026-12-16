@@ -471,14 +471,21 @@
       .sort((a, b) => a.sheet.localeCompare(b.sheet) || a.row - b.row);
   }
 
-  function chromePrompt() {
+  function chromePrompt(scheduled) {
+    const url = /^https?:/i.test(Host.docKey()) ? Host.docKey() : "";
+    const start = scheduled && url ? [
+      `1. Open this workbook in Excel on the web: ${url}`,
+      `2. On Excel's Home tab, click "Open Items". In the panel that opens, click the "Claude" tab, then "Open workspace window". Work in the "Claude workspace" window that opens.`,
+    ] : [
+      `1. Work in the "Claude workspace" window for the Open Items panel. If it isn't open: in the Excel tab, open the "Open Items" panel, click its "Claude" tab, then "Open workspace window".`,
+      `2. In that window, start at the top.`,
+    ];
     return [
       `Draft replies to ${AUD}'s open items for me.`,
       "",
-      `1. In the Excel tab, find the "Open Items" panel on the right and click its "Claude" tab.`,
-      `2. Read the "Instructions for Claude" and "Team notes" at the top of that tab and follow them.`,
-      `3. For each request listed there, type a reply into its "Draft reply" box, and put anything I must do or confirm before posting into its "Notes for reviewer" box. Skip any request whose "Draft reply" box already has text.`,
-      `4. For context you may click "Show the full list" in that tab, or look at the other rows and tabs of the spreadsheet.`,
+      ...start,
+      `3. Read the "Instructions for Claude" and "Team notes" and follow them. For each request listed, type a reply into its "Draft reply" box, and put anything I must do or confirm before posting into its "Notes for reviewer" box. Skip any request whose "Draft reply" box already has text.`,
+      `4. For context you may click "Show the full list" in that window.`,
       "",
       "Rules:",
       "- Never type into, edit, delete or format any cell of the spreadsheet itself.",
@@ -571,6 +578,15 @@
         <div class="row-actions"><button class="primary" data-popout>${S.popout ? "Workspace window is open" : "Open workspace window"}</button><button data-copy-prompt>Copy prompt</button><span class="sub" id="copied"></span></div>
         <div class="sub" style="margin-top:6px">In Excel on the web, use the workspace window: Claude in Chrome can read it there. In the desktop app, Claude can work right here in this tab.</div>
         <details><summary class="sub" style="cursor:pointer">Show the prompt</summary><pre class="prompt">${esc(chromePrompt())}</pre></details>
+        <details style="margin-top:6px"><summary class="sub" style="cursor:pointer"><b>Skip the copy-paste:</b> save it as a Claude shortcut or schedule</summary>
+          <ol class="sub" style="padding-left:18px;margin:6px 0">
+            <li>Copy the prompt below and paste it into Claude in Chrome once.</li>
+            <li>Save it as a shortcut: hover over your message and click the save icon. Next time, type <b>/</b> and pick it.</li>
+            <li>To run it automatically, click the clock icon at the top of Claude's side panel and pick the shortcut and a time (for example weekdays at 8am). Excel must be signed in on this computer and Chrome open.</li>
+          </ol>
+          ${/^https?:/i.test(Host.docKey()) ? "" : `<div class="hint">This workbook isn't stored online, so the shortcut can't open it by itself. Open it in Excel on the web first.</div>`}
+          <div class="row-actions"><button data-copy-sched>Copy shortcut prompt</button><span class="sub" id="copied2"></span></div>
+          <pre class="prompt">${esc(chromePrompt(true))}</pre></details>
       </div>
       <section class="section" aria-label="Instructions for Claude"><h3>Instructions for Claude</h3><pre class="prompt">${esc(Suggest.rules({ auditor: AUD, client: CLI }))}
 - Write the reply in the "Draft reply" box, and the to-dos, things to confirm and your confidence (high / medium / low) in the "Notes for reviewer" box.
@@ -630,9 +646,10 @@
       return;
     }
     if (d.ai) { const i = S.items.find((x) => x.id === d.ai); return aiFill(i); }
-    if (d.copyPrompt !== undefined) {
-      const text = chromePrompt();
-      const done = () => { const c = $("copied"); if (c) c.textContent = "Copied. Paste it into Claude in Chrome."; };
+    if (d.copyPrompt !== undefined || d.copySched !== undefined) {
+      const sched = d.copySched !== undefined;
+      const text = chromePrompt(sched);
+      const done = () => { const c = $(sched ? "copied2" : "copied"); if (c) c.textContent = "Copied. Paste it into Claude in Chrome."; };
       (navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text) : Promise.reject())
         .then(done, () => {
           const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
