@@ -15,9 +15,12 @@
   const S = {
     view: "new", detail: null, q: "", stateFilter: "active", sort: "newest",
     current: null, items: [], snap: null, reviewedAt: null, firstRun: false, removed: 0,
-    drafts: {}, targets: {}, posted: {}, fc: {}, confirming: null, batchConfirm: false,
-    busy: false, dirty: false, loadedAt: null,
+    drafts: {}, targets: {}, posted: {}, fc: {}, notes: {}, confirming: null, batchConfirm: false,
+    busy: false, dirty: false, loadedAt: null, group: "none",
+    seen: null, alert: null, autoOpen: false,
   };
+  const GROUPS = { none: "None", fund: "Fund", tab: "Tab", fc: "Your status", aud: `${AUD} status` };
+  const DAY = 86400000;
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -34,6 +37,13 @@
     set(name, v) { localStorage.setItem(`${storeKey}.${name}`, JSON.stringify(v)); },
   };
   const saveDrafts = () => store.set("drafts", S.drafts);
+  const PREFS_KEY = "oi.v1.prefs"; // panel preferences, shared across workbooks
+  S.prefs = { sort: "newest", group: "none", desktop: false };
+  function loadPrefs() {
+    try { Object.assign(S.prefs, JSON.parse(localStorage.getItem(PREFS_KEY)) || {}); } catch (e) { /* defaults */ }
+    S.sort = S.prefs.sort; S.group = GROUPS[S.prefs.group] ? S.prefs.group : "none";
+  }
+  function savePrefs() { S.prefs.sort = S.sort; S.prefs.group = S.group; localStorage.setItem(PREFS_KEY, JSON.stringify(S.prefs)); }
   const strip = (sheets) => {
     const out = {};
     for (const [s, recs] of Object.entries(sheets)) {
@@ -65,7 +75,10 @@
       S.dirty = false;
       if (S.detail && !S.items.find((i) => i.id === S.detail)) S.detail = null;
       banner("");
+      const fresh = S.seen ? S.items.filter((i) => isRequest(i) && !S.seen.has(i.id)) : [];
+      S.seen = new Set(S.items.filter(isRequest).map((i) => i.id));
       render();
+      if (fresh.length) alertNew(fresh);
     } catch (e) {
       banner(`Couldn't read the workbook: ${esc(e.message)}`, "err");
       setMeta("");
@@ -75,6 +88,27 @@
   function setMeta(t) { $("meta").textContent = t; }
   function banner(html, kind = "info", action) {
     $("banner").innerHTML = html ? `<div class="banner ${kind}"><span>${html}</span>${action || ""}</div>` : "";
+  }
+
+  // ---------- alerts for requests that arrive while the panel is open ----------
+  function alertNew(fresh) {
+    const n = fresh.length;
+    const what = `${n} new ${AUD} request${n === 1 ? "" : "s"}`;
+    S.alert = { text: what, at: new Date().toISOString() };
+    renderAlert();
+    const pill = $("n-new"); pill.classList.remove("ping"); void pill.offsetWidth; pill.classList.add("ping");
+    const first = fresh[0];
+    desktopAlert(`${what} in ${Host.docName()}`, `${first.fund ? first.fund + " · " : ""}${(first.change.type === "auditor" && first.aud ? first.aud : first.title).slice(0, 120)}`);
+  }
+
+  function renderAlert() {
+    $("alert").innerHTML = S.alert ? `<div class="banner alert"><span>🔔 <b>${esc(S.alert.text)}</b> just came in (${esc(fmtWhen(S.alert.at))}).</span>
+      <span class="row-actions" style="margin:0"><button data-view="new" data-dismiss-alert>Show</button><button class="link" data-dismiss-alert>Dismiss</button></span></div>` : "";
+  }
+
+  const canNotify = () => "Notification" in window;
+  function desktopAlert(title, body) {
+    try { if (canNotify() && Notification.permission === "granted" && S.prefs.desktop) new Notification(title, { body }); } catch (e) { /* not available here */ }
   }
 
   // ---------- reviewing ----------
@@ -187,6 +221,7 @@
     if (hasDraft(i.id)) b += `<span class="badge b-draft">Draft</span>`;
     if (S.posted[i.id]) b += `<span class="badge b-posted">Replied</span>`;
     if (S.fc[i.id]) b += `<span class="badge fc-${S.fc[i.id]}">${esc(FC_STATUS[S.fc[i.id]])}</span>`;
+    b += ageBadge(i);
     return b;
   }
 
@@ -196,6 +231,21 @@
 
   function loc(i) {
     return `<button class="link loc" data-goto="${esc(i.id)}" title="Show this row in Excel">${esc(shortSheet(i.sheet))}, row ${i.row}</button>${i.date ? `<span class="loc">· ${esc(i.date)}</span>` : ""}${latestNote(i)}`;
+  }
+
+  /** Whole days since the auditor asked (request date, else their latest dated comment). Null if undated. */
+  function ageDays(i) {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? i.date : OI.latestDate(i);
+    if (!d) return null;
+    const start = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    return Math.max(0, Math.round((today - start) / DAY));
+  }
+  const isOpen = (i) => i.state !== "closed" && i.state !== "none" && S.fc[i.id] !== "done";
+  function ageBadge(i) {
+    const a = isOpen(i) ? ageDays(i) : null;
+    if (a === null) return "";
+    return `<span class="badge ${a >= 30 ? "age-old" : a >= 7 ? "age-mid" : "age-new"}" title="Days since ${esc(AUD)} asked">${a ? `Open ${a} day${a === 1 ? "" : "s"}` : "Asked today"}</span>`;
   }
 
   // When the auditor followed up after the request date, show that date: it's what "Most recent" sorts by.
@@ -213,12 +263,28 @@
     }).join("")}</div>`;
   }
 
+  const noteLine = (i) => (S.notes[i.id] || "").trim() ? `<div class="noteline"><span class="col">Your note</span>${esc(S.notes[i.id])}</div>` : "";
+
   function fcButtons(i) {
     return `<div class="fcrow" role="group" aria-label="${esc(CLI)} status">${Object.entries(FC_STATUS).map(([k, l]) =>
       `<button class="fcb ${S.fc[i.id] === k ? "on fc-" + k : ""}" data-fc="${esc(i.id)}" data-v="${k}">${esc(l)}</button>`).join("")}</div>`;
   }
 
+  function optionsHtml() {
+    const desk = !canNotify() ? `<div class="sub">Desktop pop-ups aren't available in this version of Excel. New requests show up here in the panel instead.</div>`
+      : Notification.permission === "denied" ? `<div class="sub">Desktop pop-ups are blocked for this panel, so new requests show up here in the panel instead.</div>`
+      : `<label class="check"><input type="checkbox" id="opt-desktop" ${S.prefs.desktop && Notification.permission === "granted" ? "checked" : ""}> Show a desktop pop-up when a new request comes in while this panel is open</label>`;
+    return `<details class="section options"><summary>Panel options</summary>
+      <label class="check"><input type="checkbox" id="opt-autoopen" ${S.autoOpen ? "checked" : ""}> Open this panel automatically when this workbook opens</label>
+      <div class="sub" style="margin:2px 0 8px 22px">Saves a hidden setting in this workbook. It doesn't change any cells, and people without the add-in won't notice anything.</div>
+      ${desk}</details>`;
+  }
+
   function renderNew(newItems) {
+    return renderNewList(newItems) + optionsHtml();
+  }
+
+  function renderNewList(newItems) {
     let html = "";
     if (S.firstRun) {
       return `<div class="banner info" style="margin:0 0 10px">First time on this workbook, so the current state is saved as the starting point. From now on, anything ${esc(AUD)} adds will show up here.</div>
@@ -244,6 +310,7 @@
       ${showText ? `<div class="text">${esc(i.title)}</div>` : ""}
       ${diffBox(i)}
       ${hasDraft(i.id) ? `<div class="draftline"><span class="col">Draft reply</span>${esc(S.drafts[i.id])}</div>` : ""}
+      ${noteLine(i)}
       ${fcButtons(i)}
       <div class="foot">
         <button data-open="${esc(i.id)}">${hasDraft(i.id) ? "Review reply" : "Reply"}</button>
@@ -267,9 +334,10 @@
       const f = S.stateFilter;
       if (f === "active" && (i.state === "closed" || i.state === "none")) return false;
       if (["open", "review", "closed"].includes(f) && i.state !== f) return false;
+      if (f.startsWith("age") && !(isOpen(i) && ageDays(i) !== null && ageDays(i) >= Number(f.slice(3)))) return false;
       if (f.startsWith("fc:") && (f === "fc:none" ? !!S.fc[i.id] : S.fc[i.id] !== f.slice(3))) return false;
       if (q) {
-        const hay = [i.fund, i.topic, i.title, i.status, i.sheet, S.drafts[i.id], ...i.cells.map((c) => c[1])].join(" ").toLowerCase();
+        const hay = [i.fund, i.topic, i.title, i.status, i.sheet, S.drafts[i.id], S.notes[i.id], ...i.cells.map((c) => c[1])].join(" ").toLowerCase();
         if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
       }
       return true;
@@ -281,18 +349,42 @@
     const opt = (v, l) => `<option value="${v}" ${S.stateFilter === v ? "selected" : ""}>${l}</option>`;
     return `<div class="toolbar">
         <input type="search" id="q" placeholder="Search…" value="${esc(S.q)}">
-        <select id="sf">${opt("active", "Not closed")}${opt("open", "Open")}${opt("review", "Under review")}${opt("closed", "Closed")}${opt("all", "Everything")}<option disabled>── Your status ──</option>${opt("fc:none", "No status yet")}${Object.entries(FC_STATUS).map(([k, l]) => opt("fc:" + k, l)).join("")}</select>
+        <select id="sf">${opt("active", "Not closed")}${opt("open", "Open")}${opt("review", "Under review")}${opt("closed", "Closed")}${opt("all", "Everything")}<option disabled>── Waiting on ${esc(CLI)} ──</option>${opt("age7", "Open 7+ days")}${opt("age30", "Open 30+ days")}<option disabled>── Your status ──</option>${opt("fc:none", "No status yet")}${Object.entries(FC_STATUS).map(([k, l]) => opt("fc:" + k, l)).join("")}</select>
       </div>
-      <div class="toolbar"><span class="sub grow">${rows.length} item${rows.length === 1 ? "" : "s"}</span>
-        <label class="sub" for="sort">Sort</label><select id="sort">${[["newest", "Most recent first"], ["oldest", "Least recent first"], ["sheet", "Sheet order"]].map(([v, l]) => `<option value="${v}" ${S.sort === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="toolbar">
+        <label class="sub" for="sort">Sort</label><select id="sort">${[["newest", "Most recent"], ["oldest", "Least recent"], ["sheet", "Sheet order"]].map(([v, l]) => `<option value="${v}" ${S.sort === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <label class="sub" for="group">Group</label><select id="group">${Object.entries(GROUPS).map(([v, l]) => `<option value="${v}" ${S.group === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>
+      <div class="sub" style="margin-bottom:8px">${rows.length} item${rows.length === 1 ? "" : "s"}</div>
       <div id="list">${listHtml(rows)}</div>`;
   }
 
+  function groupOf(i) {
+    if (S.group === "fund") return i.fund || "(no fund)";
+    if (S.group === "tab") return shortSheet(i.sheet);
+    if (S.group === "fc") return FC_STATUS[S.fc[i.id]] || "No status yet";
+    const s = (i.status || "").trim().replace(/[.\s]+$/, "");
+    return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : STATE_LABEL[i.state];
+  }
+
+  function groupOrder(names) {
+    if (S.group === "tab") { const order = [...new Set(S.items.map((i) => shortSheet(i.sheet)))]; return names.sort((a, b) => order.indexOf(a) - order.indexOf(b)); }
+    if (S.group === "fc") { const order = [...Object.values(FC_STATUS), "No status yet"]; return names.sort((a, b) => order.indexOf(a) - order.indexOf(b)); }
+    return names.sort((a, b) => a.startsWith("(") - b.startsWith("(") || a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
+  }
+
   function listHtml(rows) {
+    if (S.group === "none" || !rows.length) return cardsHtml(rows);
+    const groups = new Map();
+    rows.forEach((i) => { const g = groupOf(i); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(i); });
+    return groupOrder([...groups.keys()]).map((g) => `<details class="group" open><summary>${esc(g)} <span class="pill muted">${groups.get(g).length}</span></summary>${cardsHtml(groups.get(g))}</details>`).join("");
+  }
+
+  function cardsHtml(rows) {
     return rows.map((i) => `<div class="card clickable" data-open="${esc(i.id)}">
         <div class="top">${badges(i)}<span class="badge s-${i.state}" title="${esc(i.status)}">${esc(i.status || STATE_LABEL[i.state])}</span></div>
         <div class="top">${who(i)}</div>
         <div class="text short">${esc(i.title)}</div>
+        ${noteLine(i)}
         <div class="top" style="margin-top:4px">${loc(i)}</div></div>`).join("")
       || `<div class="empty">No items match.</div>`;
   }
@@ -344,6 +436,8 @@
       <div style="margin-bottom:6px">${loc(i)}</div>
       <div class="sub" style="margin-bottom:2px">Your status (only on this computer; ${esc(AUD)}'s Status column isn't changed)</div>
       ${fcButtons(i)}
+      <div class="section"><h3>Your notes <span class="sub" style="text-transform:none;font-weight:400">(only on this computer, never in ${esc(AUD)}'s file)</span></h3>
+        <textarea id="note" class="note" data-id="${esc(i.id)}" placeholder="e.g. Asked Sam for the GL, due Friday">${esc(S.notes[i.id] || "")}</textarea></div>
       ${i.change ? `<div class="section"><h3>What changed</h3>${diffBox(i) || `<div class="body">${CHANGE[i.change.type][0]}</div>`}
          <div class="row-actions"><button class="link" data-ack="${esc(i.id)}">Mark reviewed</button></div></div>` : ""}
       <div class="section"><h3>Request</h3><div class="body">${linkify(i.title)}</div></div>
@@ -361,6 +455,7 @@
     if (!t || t.disabled) return;
     const d = t.dataset;
     if (d.goto) { e.stopPropagation(); const i = S.items.find((x) => x.id === d.goto); return Host.goTo(i.sheet, i.row).catch((er) => banner(esc(er.message), "err")); }
+    if (d.dismissAlert !== undefined) { S.alert = null; renderAlert(); if (!d.view) return; }
     if (d.view) { S.view = d.view; S.detail = null; S.confirming = null; S.batchConfirm = false; render(); return window.scrollTo(0, 0); }
     if (d.open) { S.detail = d.open; S.confirming = null; render(); return window.scrollTo(0, 0); }
     if (d.back !== undefined) { S.detail = null; S.confirming = null; return render(); }
@@ -374,7 +469,7 @@
       return render();
     }
     if (d.ack) return markReviewed([d.ack]);
-    if (d.ackall !== undefined) return markReviewed(null);
+    if (d.ackall !== undefined) { S.alert = null; renderAlert(); return markReviewed(null); }
     if (d.post) { S.confirming = d.post; return render(); }
     if (d.cancel !== undefined) { S.confirming = null; return render(); }
     if (d.confirm) return post(d.confirm);
@@ -386,7 +481,7 @@
     if (d.reload !== undefined) return load();
   });
 
-  let saveTimer;
+  let saveTimer, noteTimer;
   document.addEventListener("input", (e) => {
     if (e.target.id === "draft") {
       S.drafts[e.target.dataset.id] = e.target.value;
@@ -399,6 +494,12 @@
         const ta = $("draft"); if (ta) { ta.focus(); ta.setSelectionRange(pos, pos); }
       }, 450);
     }
+    if (e.target.id === "note") {
+      const v = e.target.value;
+      if (v.trim()) S.notes[e.target.dataset.id] = v; else delete S.notes[e.target.dataset.id];
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => store.set("notes", S.notes), 300);
+    }
     if (e.target.id === "q") {
       S.q = e.target.value;
       $("list").innerHTML = listHtml(filteredAll());
@@ -407,7 +508,23 @@
 
   document.addEventListener("change", (e) => {
     if (e.target.id === "sf") { S.stateFilter = e.target.value; render(); }
-    if (e.target.id === "sort") { S.sort = e.target.value; localStorage.setItem("oi.v1.sort", S.sort); render(); }
+    if (e.target.id === "group") { S.group = e.target.value; savePrefs(); render(); }
+    if (e.target.id === "opt-autoopen") {
+      const on = e.target.checked;
+      Host.setAutoOpen(on).then(() => { S.autoOpen = on; banner(on ? "The panel will now open by itself whenever this workbook opens." : "The panel won't open by itself any more.", "info"); },
+        (er) => { e.target.checked = !on; banner(`Couldn't save that setting: ${esc(er.message)}`, "err"); });
+    }
+    if (e.target.id === "opt-desktop") {
+      const box = e.target;
+      if (!box.checked) { S.prefs.desktop = false; savePrefs(); return; }
+      Promise.resolve(Notification.permission === "granted" ? "granted" : Notification.requestPermission()).then((p) => {
+        S.prefs.desktop = p === "granted"; savePrefs();
+        if (p === "granted") { banner("Desktop pop-ups are on.", "info"); try { new Notification("Open Items", { body: "Pop-ups are on. You'll see one like this when a new request comes in." }); } catch (er) { /* ignore */ } }
+        else banner("This version of Excel didn't allow desktop pop-ups. New requests will still show up here in the panel.", "warn");
+        render();
+      }, () => { box.checked = false; banner("This version of Excel doesn't allow desktop pop-ups. New requests will still show up here in the panel.", "warn"); });
+    }
+    if (e.target.id === "sort") { S.sort = e.target.value; savePrefs(); render(); }
     if (e.target.id === "target") { S.targets[S.detail] = e.target.value; store.set("targets", S.targets); render(); }
   });
 
@@ -432,7 +549,9 @@
     S.targets = store.get("targets", {});
     S.posted = store.get("posted", {});
     S.fc = store.get("fcStatus", {});
-    S.sort = localStorage.getItem("oi.v1.sort") || "newest";
+    S.notes = store.get("notes", {});
+    loadPrefs();
+    Host.getAutoOpen().then((on) => { S.autoOpen = on; if (S.view === "new" && !S.detail) render(); }, () => {});
     Host.onChange(onWorkbookChange);
     load();
   });

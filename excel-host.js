@@ -57,6 +57,17 @@ window.Host = {
     });
   },
 
+  /** Whether the panel opens by itself with this workbook (a hidden setting stored in the workbook). */
+  async getAutoOpen() {
+    return !!Office.context.document.settings.get("Office.AutoShowTaskpaneWithDocument");
+  },
+
+  setAutoOpen(on) {
+    const s = Office.context.document.settings;
+    if (on) s.set("Office.AutoShowTaskpaneWithDocument", true); else s.remove("Office.AutoShowTaskpaneWithDocument");
+    return new Promise((resolve, reject) => s.saveAsync((r) => (r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(new Error(r.error.message)))));
+  },
+
   /** Call cb(source) whenever any worksheet changes ("Local" = this user, "Remote" = a co-author). */
   onChange(cb) {
     Excel.run(async (ctx) => {
