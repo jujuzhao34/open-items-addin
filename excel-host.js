@@ -57,27 +57,6 @@ window.Host = {
     });
   },
 
-  /**
-   * Open a page of this add-in in its own browser window (Office dialog). Messages are JSON objects.
-   * Returns a promise of { send(obj), close() }; onMessage(obj) gets messages from the window; onClose() when it closes.
-   */
-  openWindow(path, onMessage, onClose) {
-    const base = location.href.replace(/[^/]*$/, "");
-    return new Promise((resolve, reject) => {
-      Office.context.ui.displayDialogAsync(base + path, { height: 90, width: 55, promptBeforeOpen: false }, (res) => {
-        if (res.status !== Office.AsyncResultStatus.Succeeded) {
-          const code = res.error && res.error.code;
-          return reject(new Error(code === 12009 ? "The browser blocked the pop-up window. Allow pop-ups for Excel and try again."
-            : code === 12007 ? "The workspace window is already open." : (res.error && res.error.message) || "Couldn't open the window."));
-        }
-        const dlg = res.value;
-        dlg.addEventHandler(Office.EventType.DialogMessageReceived, (arg) => { try { onMessage(JSON.parse(arg.message)); } catch (e) { /* ignore */ } });
-        dlg.addEventHandler(Office.EventType.DialogEventReceived, () => onClose && onClose());
-        resolve({ send: (obj) => dlg.messageChild(JSON.stringify(obj)), close: () => dlg.close() });
-      });
-    });
-  },
-
   /** Call cb(source) whenever any worksheet changes ("Local" = this user, "Remote" = a co-author). */
   onChange(cb) {
     Excel.run(async (ctx) => {
