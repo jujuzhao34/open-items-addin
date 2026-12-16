@@ -17,9 +17,10 @@
     drafts: {}, draftMeta: {}, targets: {}, posted: {}, confirming: null, batchConfirm: false,
     busy: false, dirty: false, loadedAt: null, aiBusy: new Set(), autoTried: new Set(),
     settings: { autoSuggest: true, ai: false, apiKey: "", notes: "" }, facts: {}, progress: null,
-    deskScope: "new", deskContext: false, popout: null,
+    deskScope: "new", deskContext: false, popout: null, fc: {},
   };
 
+  const FC_STATUS = { todo: "To do", progress: "In progress", waiting: `Waiting on ${AUD}`, done: "Done" };
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const linkify = (s) => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">open link ↗</a>');
@@ -100,6 +101,11 @@
     S.items = OI.buildItems(S.current, S.snap);
     S.removed = OI.removedCount(S.current, S.snap);
     render();
+  }
+
+  function markReviewedQuiet(id) {
+    const it = S.items.find((i) => i.id === id);
+    if (it && it.change) markReviewed([id]);
   }
 
   // ---------- suggestions ----------
@@ -266,6 +272,7 @@
     }
     if (S.aiBusy.has(i.id)) b += `<span class="badge b-fyi">Claude is drafting…</span>`;
     if (S.posted[i.id]) b += `<span class="badge b-posted">Replied</span>`;
+    if (S.fc[i.id]) b += `<span class="badge fc-${S.fc[i.id]}">${esc(FC_STATUS[S.fc[i.id]])}</span>`;
     return b;
   }
 
@@ -287,7 +294,7 @@
   }
 
   function renderNew(newItems) {
-    let html = "";
+    let html = `<div class="toolbar"><button class="primary" data-popout>${S.popout ? "✦ Claude workspace is open" : "✦ Open Claude workspace"}</button><span class="sub grow">Claude in Chrome drafts replies there</span></div>`;
     if (S.firstRun) {
       const rec = OI.recent(S.items, RECENT_DAYS).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
       html += `<div class="banner info" style="margin:0 0 10px">First time on this workbook, so the current state is saved as the starting point. From now on, anything ${esc(AUD)} adds will show up here.</div>`;
@@ -310,6 +317,11 @@
     return html;
   }
 
+  function fcButtons(i) {
+    return `<div class="fcrow" role="group" aria-label="${esc(CLI)} status">${Object.entries(FC_STATUS).map(([k, l]) =>
+      `<button class="fcb ${S.fc[i.id] === k ? "on fc-" + k : ""}" data-fc="${esc(i.id)}" data-v="${k}">${esc(l)}</button>`).join("")}</div>`;
+  }
+
   function card(i, { review }) {
     const showText = !(i.change && i.change.details.length && i.change.type !== "auditor");
     return `<div class="card">
@@ -318,6 +330,7 @@
       ${showText ? `<div class="text">${esc(i.title)}</div>` : ""}
       ${diffBox(i)}
       ${hasDraft(i.id) ? `<div class="draftline"><span class="col">Draft reply</span>${esc(S.drafts[i.id])}</div>` : ""}
+      ${fcButtons(i)}
       <div class="foot">
         <button data-open="${esc(i.id)}">${hasDraft(i.id) ? "Review reply" : "Reply"}</button>
         <span class="grow"></span>
@@ -332,6 +345,7 @@
       if (f === "active" && (i.state === "closed" || i.state === "none")) return false;
       if (["open", "review", "closed"].includes(f) && i.state !== f) return false;
       if (f === "recent" && !OI.recent([i], RECENT_DAYS).length) return false;
+      if (f.startsWith("fc:") && (f === "fc:none" ? !!S.fc[i.id] : S.fc[i.id] !== f.slice(3))) return false;
       if (q) {
         const hay = [i.fund, i.topic, i.title, i.status, i.sheet, S.drafts[i.id], ...i.cells.map((c) => c[1])].join(" ").toLowerCase();
         if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
@@ -345,7 +359,7 @@
     const opt = (v, l) => `<option value="${v}" ${S.stateFilter === v ? "selected" : ""}>${l}</option>`;
     return `<div class="toolbar">
         <input type="search" id="q" placeholder="Search…" value="${esc(S.q)}">
-        <select id="sf">${opt("active", "Not closed")}${opt("recent", `Last ${RECENT_DAYS} days`)}${opt("open", "Open")}${opt("review", "Under review")}${opt("closed", "Closed")}${opt("all", "Everything")}</select>
+        <select id="sf">${opt("active", "Not closed")}${opt("recent", `Last ${RECENT_DAYS} days`)}${opt("open", "Open")}${opt("review", "Under review")}${opt("closed", "Closed")}${opt("all", "Everything")}<option disabled>── Your status ──</option>${opt("fc:none", "No status yet")}${Object.entries(FC_STATUS).map(([k, l]) => opt("fc:" + k, l)).join("")}</select>
       </div>
       <div class="sub" style="margin-bottom:8px">${rows.length} item${rows.length === 1 ? "" : "s"}</div>
       <div id="list">${listHtml(rows)}</div>`;
@@ -450,7 +464,9 @@
       <button class="link back" data-back>← Back</button>
       <div class="top" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${badges(i)}<span class="badge s-${i.state}">${esc(i.status || STATE_LABEL[i.state])}</span></div>
       <h2>${esc(i.fund || "")}${i.topic ? " · " + esc(i.topic) : ""}</h2>
-      <div style="margin-bottom:10px">${loc(i)}</div>
+      <div style="margin-bottom:6px">${loc(i)}</div>
+      <div class="sub" style="margin-bottom:2px">Your status (only on this computer; ${esc(AUD)}'s Status column isn't changed)</div>
+      ${fcButtons(i)}
       ${i.change ? `<div class="section"><h3>What changed</h3>${diffBox(i) || `<div class="body">${CHANGE[i.change.type][0]}</div>`}
          <div class="row-actions"><button class="link" data-ack="${esc(i.id)}">Mark reviewed</button></div></div>` : ""}
       <div class="section"><h3>Request</h3><div class="body">${linkify(i.title)}</div></div>
@@ -486,6 +502,7 @@
       ...start,
       `3. Read the "Instructions for Claude" and "Team notes" and follow them. For each request listed, type a reply into its "Draft reply" box, and put anything I must do or confirm before posting into its "Notes for reviewer" box. Skip any request whose "Draft reply" box already has text.`,
       `4. For context you may click "Show the full list" in that window.`,
+      `5. When you're done, give me a short morning update based on the "Today's update" section at the top of that window: what's new from ${AUD}, what changed, and which drafts you were unsure about.`,
       "",
       "Rules:",
       "- Never type into, edit, delete or format any cell of the spreadsheet itself.",
@@ -531,8 +548,14 @@
 
   function deskPayload() {
     const items = deskItems();
+    const changes = S.items.filter((i) => i.change);
+    const line = (i) => `${CHANGE[i.change.type][0]} · ${i.fund || ""}${i.topic ? " · " + i.topic : ""} · ${shortSheet(i.sheet)}, row ${i.row}: ${(i.change.type === "auditor" && i.aud ? i.aud : i.title || "").slice(0, 160)}`;
+    const summary = S.firstRun ? { first: true, since: "", lines: OI.recent(S.items, RECENT_DAYS).map((i) => `${i.fund || ""}${i.topic ? " · " + i.topic : ""} · ${shortSheet(i.sheet)}, row ${i.row}: ${(i.title || "").slice(0, 160)}`) }
+      : { first: false, since: fmtWhen(S.reviewedAt), requests: changes.filter(isRequest).map(line), other: changes.filter((i) => !isRequest(i)).map(line), removed: S.removed,
+          open: S.items.filter((i) => i.state !== "closed" && i.state !== "none").length,
+          mine: Object.fromEntries(Object.keys(FC_STATUS).map((k) => [FC_STATUS[k], S.items.filter((i) => S.fc[i.id] === k).length])) };
     return {
-      title: Host.docName(), auditor: AUD, client: CLI, prompt: chromePrompt(),
+      summary, title: Host.docName(), auditor: AUD, client: CLI, prompt: chromePrompt(),
       rules: Suggest.rules({ auditor: AUD, client: CLI }), notes: S.settings.notes || "",
       context: Suggest.workbookContext(S.items, { auditor: AUD, client: CLI }),
       items: items.map((i) => ({
@@ -631,6 +654,12 @@
     if (t.id === "settings") { S.view = "settings"; S.detail = null; render(); return window.scrollTo(0, 0); }
     if (d.open) { S.detail = d.open; S.confirming = null; render(); return window.scrollTo(0, 0); }
     if (d.back !== undefined) { S.detail = null; S.confirming = null; return render(); }
+    if (d.fc) {
+      if (S.fc[d.fc] === d.v) delete S.fc[d.fc]; else S.fc[d.fc] = d.v;
+      if (S.fc[d.fc] && d.v !== "todo") markReviewedQuiet(d.fc);
+      store.set("fcStatus", S.fc);
+      return render();
+    }
     if (d.ack) return markReviewed([d.ack]);
     if (d.ackall !== undefined) return markReviewed(null);
     if (d.post) { S.confirming = d.post; return render(); }
@@ -733,6 +762,7 @@
     S.draftMeta = store.get("draftMeta", {});
     S.targets = store.get("targets", {});
     S.posted = store.get("posted", {});
+    S.fc = store.get("fcStatus", {});
     S.facts = store.get("facts", {});
     Host.onChange(onWorkbookChange);
     load();

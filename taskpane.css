@@ -127,3 +127,11 @@ details.suggest[open] > summary::before { content: "▾ "; }
 .desk-item textarea.desk-notes { min-height: 44px; font-size: 12.5px; }
 .desk-intro { border-color: #cfe3d6; background: #f5fbf7; }
 pre.prompt { white-space: pre-wrap; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; background: #fbfcfd; border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0 0; max-height: 340px; overflow: auto; }
+
+.fcrow { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 2px; }
+.fcb { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: #fff; }
+.fcb.on { font-weight: 600; }
+.fc-todo { background: #fdeceb !important; color: #a4262c !important; border-color: #f3c2bf !important; }
+.fc-progress { background: #fff4ce !important; color: #7a5c00 !important; border-color: #f1dc8c !important; }
+.fc-waiting { background: #e8f1fb !important; color: #1d4f91 !important; border-color: #bcd3ef !important; }
+.fc-done { background: var(--accent-soft) !important; color: var(--accent-ink) !important; }

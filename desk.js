@@ -49,7 +49,16 @@
     if (!D) return;
     $("meta").textContent = metaLine();
     const total = D.items.length;
+    const sm = D.summary || {};
+    const list = (arr) => arr && arr.length ? `<ul style="margin:4px 0 0;padding-left:18px">${arr.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : "";
+    const update = sm.first
+      ? `<div class="body">First time this workbook is tracked, so there's no earlier review to compare with. Requests dated in the last 14 days (${(sm.lines || []).length}):</div>${list(sm.lines)}`
+      : `<div class="body">Since the last review (${esc(sm.since)}): <b>${(sm.requests || []).length}</b> new request${(sm.requests || []).length === 1 ? "" : "s"} or follow-up${(sm.requests || []).length === 1 ? "" : "s"}, <b>${(sm.other || []).length}</b> other change${(sm.other || []).length === 1 ? "" : "s"}${sm.removed ? `, ${sm.removed} row(s) removed` : ""}. ${sm.open} items not closed.</div>
+         ${(sm.requests || []).length ? `<div class="kh">New requests and follow-ups</div>${list(sm.requests)}` : ""}
+         ${(sm.other || []).length ? `<div class="kh">Other changes (status, edits)</div>${list(sm.other)}` : ""}
+         ${sm.mine ? `<div class="kh">${esc(D.client)}'s own status</div><div class="body">${Object.entries(sm.mine).map(([k, v]) => `${esc(k)}: ${v}`).join(" · ")}</div>` : ""}`;
     $("main").innerHTML = `
+      <section class="section" aria-label="Today's update"><h3>Today's update</h3>${update}</section>
       <div class="section desk-intro"><h3>How to use this window</h3>
         <div class="body">Open Claude in Chrome on this window, paste the prompt below and press Enter. Claude types a draft and notes for each request; they save to the Open Items panel in Excel. Nothing is posted: review and post from the panel's <b>Drafts</b> tab.</div>
         <div class="row-actions"><button class="primary" id="copy">Copy prompt</button><span class="sub" id="copied"></span></div>
