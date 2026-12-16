@@ -17,7 +17,7 @@
     drafts: {}, draftMeta: {}, targets: {}, posted: {}, confirming: null, batchConfirm: false,
     busy: false, dirty: false, loadedAt: null, aiBusy: new Set(), autoTried: new Set(),
     settings: { autoSuggest: true, ai: false, apiKey: "", notes: "" }, facts: {}, progress: null,
-    deskScope: "new", deskContext: false,
+    deskScope: "new", deskContext: false, popout: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -73,6 +73,7 @@
       Suggest.harvest(S.items, Host.docName(), Host.docKey(), CLI);
       banner("");
       render();
+      sendPayload();
       if (S.settings.autoSuggest && !S.firstRun) autoSuggest();
     } catch (e) {
       banner(`Couldn't read the workbook: ${esc(e.message)}`, "err");
@@ -510,6 +511,55 @@
     </section>`;
   }
 
+  // ---------- pop-out workspace window (readable by Claude in Chrome in Excel on the web) ----------
+  function deskSet(id, field, value) {
+    const m = S.draftMeta[id] || (S.draftMeta[id] = { source: "chrome", at: new Date().toISOString() });
+    if (field === "draft") {
+      S.drafts[id] = value;
+      if (!m.source || m.source === "library") m.source = "chrome";
+      else if (m.source !== "chrome") m.edited = true;
+    } else m.reviewNotes = value;
+    saveDrafts();
+  }
+
+  function deskPayload() {
+    const items = deskItems();
+    return {
+      title: Host.docName(), auditor: AUD, client: CLI, prompt: chromePrompt(),
+      rules: Suggest.rules({ auditor: AUD, client: CLI }), notes: S.settings.notes || "",
+      context: Suggest.workbookContext(S.items, { auditor: AUD, client: CLI }),
+      items: items.map((i) => ({
+        id: i.id, sheet: i.sheet, row: i.row, fund: i.fund, topic: i.topic, status: i.status, date: i.date,
+        badge: i.change ? CHANGE[i.change.type][0] : "", request: i.title, aud: i.aud && i.aud !== i.title ? i.aud : "", cli: i.cli || "",
+        changed: i.change && i.change.details.length ? i.change.details.map((d) => `${d.column}: ${d.before ? `"${d.before}" → ` : ""}"${d.after}"`).join("\n") : "",
+        facts: S.facts[i.id] || "", draft: S.drafts[i.id] || "", notes: (S.draftMeta[i.id] || {}).reviewNotes || "",
+      })),
+    };
+  }
+
+  function sendPayload() {
+    if (!S.popout) return;
+    const text = JSON.stringify(deskPayload());
+    const size = 20000, n = Math.ceil(text.length / size);
+    for (let k = 0; k < n; k++) S.popout.send({ t: "chunk", k, n, s: text.slice(k * size, (k + 1) * size) });
+  }
+
+  async function openPopout() {
+    if (S.popout) { sendPayload(); return banner("The workspace window is already open. Look for it behind Excel.", "info"); }
+    try {
+      S.popout = await Host.openWindow("desk.html" + location.search, (msg) => {
+        if (msg.t === "ready") sendPayload();
+        if (msg.t === "draft" || msg.t === "notes") {
+          deskSet(msg.id, msg.t, msg.text);
+          $("n-drafts").textContent = draftIds().length || "";
+          if (S.view === "claude" && !S.detail && document.activeElement.tagName !== "TEXTAREA") render();
+        }
+      }, () => { S.popout = null; render(); });
+      banner("Workspace window opened. In that window, open Claude and paste the prompt. Drafts appear here as Claude types.", "info");
+      render();
+    } catch (e) { banner(esc(e.message), "warn"); }
+  }
+
   function renderDesk() {
     const items = deskItems();
     const notes = (S.settings.notes || "").trim();
@@ -518,7 +568,8 @@
     return `<div class="section desk-intro">
         <h3>Draft with Claude in Chrome</h3>
         <div class="body">Use your Claude subscription, at no extra cost: copy the prompt, open the Claude side panel in Chrome, paste it and press Enter. Claude fills in the boxes below; nothing is posted. Then review and post from <b>Drafts</b>.</div>
-        <div class="row-actions"><button class="primary" data-copy-prompt>Copy prompt for Claude</button><span class="sub" id="copied"></span></div>
+        <div class="row-actions"><button class="primary" data-popout>${S.popout ? "Workspace window is open" : "Open workspace window"}</button><button data-copy-prompt>Copy prompt</button><span class="sub" id="copied"></span></div>
+        <div class="sub" style="margin-top:6px">In Excel on the web, use the workspace window: Claude in Chrome can read it there. In the desktop app, Claude can work right here in this tab.</div>
         <details><summary class="sub" style="cursor:pointer">Show the prompt</summary><pre class="prompt">${esc(chromePrompt())}</pre></details>
       </div>
       <section class="section" aria-label="Instructions for Claude"><h3>Instructions for Claude</h3><pre class="prompt">${esc(Suggest.rules({ auditor: AUD, client: CLI }))}
@@ -590,6 +641,7 @@
         });
       return;
     }
+    if (d.popout !== undefined) return openPopout();
     if (d.deskContext !== undefined) { S.deskContext = !S.deskContext; return render(); }
     if (d.discard) { delete S.drafts[d.discard]; delete S.draftMeta[d.discard]; saveDrafts(); return render(); }
     if (d.suggestNew !== undefined) return suggestFor(S.items.filter(isRequest));
@@ -621,13 +673,7 @@
     }
     if (e.target.classList && (e.target.classList.contains("desk-draft") || e.target.classList.contains("desk-notes"))) {
       const id = e.target.dataset.id;
-      const m = S.draftMeta[id] || (S.draftMeta[id] = { source: "chrome", at: new Date().toISOString() });
-      if (e.target.classList.contains("desk-draft")) {
-        S.drafts[id] = e.target.value;
-        if (!m.source || m.source === "library") m.source = "chrome";
-        else if (m.source !== "chrome") m.edited = true;
-      } else m.reviewNotes = e.target.value;
-      saveDrafts();
+      deskSet(id, e.target.classList.contains("desk-draft") ? "draft" : "notes", e.target.value);
       const sv = document.querySelector(`[data-saved="${CSS.escape(id)}"]`); if (sv) sv.textContent = hasDraft(id) ? "Draft saved" : "";
       $("n-drafts").textContent = draftIds().length || "";
     }
