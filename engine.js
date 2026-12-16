@@ -157,7 +157,7 @@ const OI = (() => {
     const c = rec.cells;
     return {
       fund: pick(c, "fund"), area: pick(c, "area"), subject: pick(c, "portfolio company", "portfolio"),
-      description: pick(c, "request description", "query", "please provide", "description"),
+      description: pick(c, "request description", "query", "please provide", "support request", "description"),
       date: pick(c, "date"), status: pick(c, "status"),
     };
   }
@@ -231,6 +231,7 @@ const OI = (() => {
           date: d.date ? d.date.slice(0, 10) : "", status, state,
           aud: sideText(c, ["auditor"]), cli: sideText(c, ["client"]),
           cells: Object.entries(c), targets, change,
+          reqText: !!(d.description || audPlain), // a real request, not just security details
         });
       }
     }
