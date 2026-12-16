@@ -119,3 +119,11 @@ label.check input { margin-top: 3px; }
 details.suggest > summary { list-style: none; }
 details.suggest > summary::before { content: "▸ "; }
 details.suggest[open] > summary::before { content: "▾ "; }
+
+.desk-item .kv { font-size: 12.5px; color: var(--muted); }
+.desk-item .kh { display: block; margin-top: 8px; font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.desk-item .kb { white-space: pre-wrap; margin-top: 2px; }
+.desk-item textarea { width: 100%; min-height: 64px; margin-top: 3px; }
+.desk-item textarea.desk-notes { min-height: 44px; font-size: 12.5px; }
+.desk-intro { border-color: #cfe3d6; background: #f5fbf7; }
+pre.prompt { white-space: pre-wrap; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; background: #fbfcfd; border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0 0; max-height: 340px; overflow: auto; }

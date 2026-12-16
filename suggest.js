@@ -126,6 +126,23 @@ const Suggest = (() => {
         i.cli && `${client}: ${cut(i.cli, 500)}`].filter(Boolean).join(" | ")).join("\n")).join("\n\n");
   }
 
+  /** Drafting rules shared by the API path and by Claude in Chrome (shown in the panel's Claude tab). */
+  function rules({ auditor, client }) {
+    return [
+      `You help the ${client} finance team answer their external auditor (${auditor}) on an audit "open items" request list kept in a shared Excel workbook.`,
+      `You draft the ${client} team's reply to one request at a time. The team reviews every draft before it is posted into the workbook.`,
+      "",
+      "How to write the reply:",
+      `- Write as the ${client} team, to ${auditor}: brief, factual, polite, the way an accountant writes in a shared tracker. Usually 1-3 sentences. No greeting or sign-off, and no "${client} m/d:" prefix (added automatically).`,
+      "- Use only facts from the workbook, the team notes and the key facts provided. Never invent dates, amounts, file names, folder names or people.",
+      "- When a specific fact is needed but unknown, put a short placeholder in square brackets, e.g. [folder name], and list what must be confirmed.",
+      "- If the workbook shows the request was already answered or supported (on this row or another row/tab), say so and point to where.",
+      `- If ${auditor} is following up on an earlier ${client} reply, answer the follow-up specifically.`,
+      "- List actions the team must take before posting (e.g. upload the bank statements) separately from the reply.",
+      "- confidence: high = the reply only uses facts you were given; medium = it has placeholders or assumptions; low = you could not tell what is needed.",
+    ].join("\n");
+  }
+
   async function aiDraft(item, { apiKey, auditor, client, items, notes, facts }) {
     if (!apiKey) throw new Error("Add an Anthropic API key in Settings to use Claude drafts.");
     const Anthropic = await sdk();
@@ -134,19 +151,7 @@ const Suggest = (() => {
 
     // Stable part first (cached): role, rules, team notes, the whole list.
     const system = [
-      { type: "text", text: [
-        `You help the ${client} finance team answer their external auditor (${auditor}) on an audit "open items" request list kept in a shared Excel workbook.`,
-        `You draft the ${client} team's reply to one request at a time. The team reviews every draft before it is posted into the workbook.`,
-        "",
-        "How to write the reply:",
-        `- Write as the ${client} team, to ${auditor}: brief, factual, polite, the way an accountant writes in a shared tracker. Usually 1-3 sentences. No greeting or sign-off, and no "${client} m/d:" prefix (added automatically).`,
-        "- Use only facts from the workbook, the team notes and the key facts provided. Never invent dates, amounts, file names, folder names or people.",
-        "- When a specific fact is needed but unknown, put a short placeholder in square brackets, e.g. [folder name], and list what must be confirmed in `questions`.",
-        "- If the workbook shows the request was already answered or supported (on this row or another row/tab), say so and point to where.",
-        `- If ${auditor} is following up on an earlier ${client} reply, answer the follow-up specifically.`,
-        "- Put actions the team must take before posting (e.g. upload the bank statements) in `before_posting`.",
-        "- confidence: high = the reply only uses facts you were given; medium = it has placeholders or assumptions; low = you could not tell what is needed.",
-      ].join("\n") },
+      { type: "text", text: rules({ auditor, client }) },
       { type: "text", text: `TEAM NOTES (standing facts from the ${client} team)\n${(notes || "").trim() || "(none)"}` },
       { type: "text", text: `THE FULL OPEN ITEMS LIST (all tabs, current state)\n\n${workbookContext(items, { auditor, client })}`, cache_control: { type: "ephemeral" } },
     ];
@@ -196,5 +201,5 @@ const Suggest = (() => {
     return { reply: out.reply.trim(), todo: out.before_posting, questions: out.questions, confidence: out.confidence, usage: resp.usage };
   }
 
-  return { STRONG, learn, harvest, forget, count, rank, cleanResponse, aiDraft, workbookContext };
+  return { STRONG, learn, harvest, forget, count, rank, cleanResponse, aiDraft, workbookContext, rules };
 })();

@@ -17,6 +17,7 @@
     drafts: {}, draftMeta: {}, targets: {}, posted: {}, confirming: null, batchConfirm: false,
     busy: false, dirty: false, loadedAt: null, aiBusy: new Set(), autoTried: new Set(),
     settings: { autoSuggest: true, ai: false, apiKey: "", notes: "" }, facts: {}, progress: null,
+    deskScope: "new", deskContext: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -238,6 +239,7 @@
     $("n-new").textContent = S.firstRun ? "" : (newItems.length || "");
     $("n-all").textContent = S.items.length;
     $("n-drafts").textContent = dIds.length || "";
+    $("n-desk").textContent = deskItems().length || "";
     document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view && !S.detail));
     $("settings").classList.toggle("on", S.view === "settings" && !S.detail);
     const notClosed = S.items.filter((i) => i.state !== "closed" && i.state !== "none").length;
@@ -249,6 +251,7 @@
     else if (S.view === "new") main.innerHTML = renderNew(newItems);
     else if (S.view === "all") main.innerHTML = renderAll();
     else if (S.view === "settings") main.innerHTML = renderSettings();
+    else if (S.view === "claude") main.innerHTML = renderDesk();
     else main.innerHTML = renderDrafts(dIds);
     window.scrollTo(0, scroll);
   }
@@ -258,7 +261,7 @@
     if (i.change) b += `<span class="badge ${CHANGE[i.change.type][1]}">${CHANGE[i.change.type][0]}</span>`;
     if (hasDraft(i.id)) {
       const src = (S.draftMeta[i.id] || {}).source;
-      b += src === "ai" ? `<span class="badge b-draft">Claude draft</span>` : src === "library" ? `<span class="badge b-draft">Suggested</span>` : `<span class="badge b-draft">Draft</span>`;
+      b += src === "ai" || src === "chrome" ? `<span class="badge b-draft">Claude draft</span>` : src === "library" ? `<span class="badge b-draft">Suggested</span>` : `<span class="badge b-draft">Draft</span>`;
     }
     if (S.aiBusy.has(i.id)) b += `<span class="badge b-fyi">Claude is drafting…</span>`;
     if (S.posted[i.id]) b += `<span class="badge b-posted">Replied</span>`;
@@ -361,11 +364,11 @@
     const items = ids.map((id) => S.items.find((i) => i.id === id));
     if (S.batchConfirm) {
       return `<div class="confirm"><p><b>Post all ${items.length} replies to ${esc(AUD)}'s file?</b><br>Each one is added below the existing text in the ${esc(CLI)} column. Everyone with access to the file will see them.</p>
-        ${items.map((i) => `<div class="preview" style="margin-top:6px"><div class="loc">${esc(i.fund || "")}${i.topic ? " · " + esc(i.topic) : ""} · ${esc(shortSheet(i.sheet))}, row ${i.row}</div><span class="add">${esc(OI.appendReply("", S.drafts[i.id]))}</span></div>`).join("")}
+        ${items.map((i) => `<div class="preview" style="margin-top:6px"><div class="loc">${esc(i.fund || "")}${i.topic ? " · " + esc(i.topic) : ""} · ${esc(shortSheet(i.sheet))}, row ${i.row}</div><span class="add">${esc(OI.appendReply("", S.drafts[i.id]))}</span>${/\[[^\]]+\]/.test(S.drafts[i.id]) ? `<div style="color:var(--open);font-weight:600;margin-top:4px">Still has a [placeholder]</div>` : ""}</div>`).join("")}
         <div class="row-actions"><button class="primary" data-postall-confirm ${S.busy ? "disabled" : ""}>${S.busy ? "Posting…" : `Yes, post all ${items.length}`}</button>
         <button data-postall-cancel ${S.busy ? "disabled" : ""}>Cancel</button></div></div>`;
     }
-    const suggested = items.filter((i) => ["ai", "library"].includes((S.draftMeta[i.id] || {}).source)).length;
+    const suggested = items.filter((i) => ["ai", "library", "chrome"].includes((S.draftMeta[i.id] || {}).source)).length;
     return `<div class="toolbar"><span class="sub grow">Replies not posted yet${suggested ? ` · ${suggested} suggested, please check them` : ""}</span>
         <button class="primary" data-postall>Post all…</button></div>` +
       items.map((i) => `<div class="card clickable" data-open="${esc(i.id)}">
@@ -388,6 +391,8 @@
 
   function renderClaudeNotes(i) {
     const m = S.draftMeta[i.id] || {};
+    if (m.source === "chrome" && hasDraft(i.id) && (m.reviewNotes || "").trim())
+      return `<div class="claude-notes"><div class="cn-h" style="margin-top:0">Claude's notes for you</div><div style="white-space:pre-wrap">${esc(m.reviewNotes)}</div></div>`;
     if (m.source !== "ai" || !hasDraft(i.id)) return "";
     const conf = { high: ["b-posted", "High confidence"], medium: ["b-draft", "Check the details"], low: ["b-new", "Low confidence"] }[m.confidence] || ["b-fyi", ""];
     return `<div class="claude-notes"><span class="badge ${conf[0]}">${conf[1]}</span>
@@ -420,7 +425,8 @@
     if (!i.targets.length) {
       composer = `<div class="sub">This tab has no ${esc(CLI)} comment column, so replies can't be posted here. Reply in the sheet directly.</div>`;
     } else if (S.confirming === i.id) {
-      const todo = (meta.todo || []).length ? `<p style="margin-top:6px"><b>Done these?</b></p><ul style="margin:0 0 8px;padding-left:18px">${meta.todo.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+      const todo = (meta.todo || []).length ? `<p style="margin-top:6px"><b>Done these?</b></p><ul style="margin:0 0 8px;padding-left:18px">${meta.todo.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
+        : (meta.reviewNotes || "").trim() ? `<p style="margin-top:6px"><b>Claude's notes:</b></p><div style="white-space:pre-wrap;margin-bottom:8px">${esc(meta.reviewNotes)}</div>` : "";
       const placeholder = /\[[^\]]+\]/.test(draft) ? `<p style="color:var(--open)"><b>The reply still has a [placeholder] in it.</b></p>` : "";
       composer = `<div class="confirm"><p><b>Post this reply to ${esc(AUD)}'s file?</b><br>It will be added to <b>${esc(target)}</b> on ${esc(shortSheet(i.sheet))}, row ${i.row}. Everyone with access to the file will see it.</p>${todo}${placeholder}
         <div class="preview">${existing ? esc(existing) + "\n" : ""}<span class="add">${esc(OI.appendReply("", draft))}</span></div>
@@ -453,6 +459,80 @@
         ${log.length ? `<div class="log">${log.map((l) => `<div>✓ Posted ${esc(fmtWhen(l.at))}: “${esc(l.text)}”</div>`).join("")}</div>` : ""}</div>
       ${others.length ? `<details class="section"><summary>All columns</summary><dl style="margin-top:8px">${others.map(([h, v]) => `<dt>${esc(h)}</dt><dd>${linkify(v)}</dd>`).join("")}</dl></details>` : ""}
     </div>`;
+  }
+
+  // ---------- Claude tab: a workspace laid out for Claude in Chrome ----------
+  function deskItems() {
+    const base = S.deskScope === "open"
+      ? S.items.filter((i) => i.state !== "closed" && i.state !== "none")
+      : S.firstRun ? OI.recent(S.items, RECENT_DAYS) : S.items.filter(isRequest);
+    return base.filter((i) => i.targets.length && !(S.posted[i.id] && !i.change))
+      .sort((a, b) => a.sheet.localeCompare(b.sheet) || a.row - b.row);
+  }
+
+  function chromePrompt() {
+    return [
+      `Draft replies to ${AUD}'s open items for me.`,
+      "",
+      `1. In the Excel tab, find the "Open Items" panel on the right and click its "Claude" tab.`,
+      `2. Read the "Instructions for Claude" and "Team notes" at the top of that tab and follow them.`,
+      `3. For each request listed there, type a reply into its "Draft reply" box, and put anything I must do or confirm before posting into its "Notes for reviewer" box. Skip any request whose "Draft reply" box already has text.`,
+      `4. For context you may click "Show the full list" in that tab, or look at the other rows and tabs of the spreadsheet.`,
+      "",
+      "Rules:",
+      "- Never type into, edit, delete or format any cell of the spreadsheet itself.",
+      `- Never click "Post", "Post all" or "Yes, post" anywhere. I review and post the replies myself.`,
+      `- Don't use the panel's Settings, and don't change anything outside the panel's "Claude" tab.`,
+      "",
+      "When you're done, tell me how many drafts you wrote and which ones you were unsure about.",
+    ].join("\n");
+  }
+
+  function deskCard(i, n, total) {
+    const meta = S.draftMeta[i.id] || {};
+    const label = `${n} of ${total}`;
+    const others = i.cells.filter(([h]) => !["auditor", "client"].includes(OI.columnSide(h)) && h !== "Sl.No");
+    return `<section class="card desk-item" aria-label="Request ${label}" data-desk="${esc(i.id)}">
+      <div class="top"><b>Request ${label}</b>${badges(i)}</div>
+      <div class="kv">Location: ${esc(i.sheet)}, row ${i.row}</div>
+      ${i.fund ? `<div class="kv">Fund: ${esc(i.fund)}</div>` : ""}${i.topic ? `<div class="kv">Topic: ${esc(i.topic)}</div>` : ""}
+      ${i.status ? `<div class="kv">Status: ${esc(i.status)}</div>` : ""}${i.date ? `<div class="kv">Date: ${esc(i.date)}</div>` : ""}
+      <div class="kh">Request</div><div class="kb">${esc(i.title)}</div>
+      ${i.aud && i.aud !== i.title ? `<div class="kh">${esc(AUD)} comments</div><div class="kb">${esc(i.aud)}</div>` : ""}
+      ${i.cli ? `<div class="kh">Existing ${esc(CLI)} comments</div><div class="kb">${esc(i.cli)}</div>` : ""}
+      ${i.change && i.change.details.length ? `<div class="kh">What just changed</div><div class="kb">${i.change.details.map((d) => `${esc(d.column)}: ${d.before ? `"${esc(d.before)}" → ` : ""}"${esc(d.after)}"`).join("<br>")}</div>` : ""}
+      ${S.facts[i.id] ? `<div class="kh">Key facts from the team</div><div class="kb">${esc(S.facts[i.id])}</div>` : ""}
+      <label class="kh" for="desk-draft-${n}">Draft reply for request ${label}</label>
+      <textarea id="desk-draft-${n}" class="desk-draft" data-id="${esc(i.id)}" aria-label="Draft reply for request ${label}" placeholder="Reply to ${esc(AUD)}…">${esc(S.drafts[i.id] || "")}</textarea>
+      <label class="kh" for="desk-notes-${n}">Notes for reviewer for request ${label} (to-dos and things to confirm)</label>
+      <textarea id="desk-notes-${n}" class="desk-notes" data-id="${esc(i.id)}" aria-label="Notes for reviewer for request ${label}" placeholder="e.g. Upload the Q3 tie-out first. Confirm which fund folder.">${esc(meta.reviewNotes || "")}</textarea>
+      <div class="sub desk-saved" data-saved="${esc(i.id)}">${hasDraft(i.id) ? "Draft saved" : ""}</div>
+    </section>`;
+  }
+
+  function renderDesk() {
+    const items = deskItems();
+    const notes = (S.settings.notes || "").trim();
+    const opt = (v, l) => `<option value="${v}" ${S.deskScope === v ? "selected" : ""}>${l}</option>`;
+    const todo = items.filter((i) => !hasDraft(i.id)).length;
+    return `<div class="section desk-intro">
+        <h3>Draft with Claude in Chrome</h3>
+        <div class="body">Use your Claude subscription, at no extra cost: copy the prompt, open the Claude side panel in Chrome, paste it and press Enter. Claude fills in the boxes below; nothing is posted. Then review and post from <b>Drafts</b>.</div>
+        <div class="row-actions"><button class="primary" data-copy-prompt>Copy prompt for Claude</button><span class="sub" id="copied"></span></div>
+        <details><summary class="sub" style="cursor:pointer">Show the prompt</summary><pre class="prompt">${esc(chromePrompt())}</pre></details>
+      </div>
+      <section class="section" aria-label="Instructions for Claude"><h3>Instructions for Claude</h3><pre class="prompt">${esc(Suggest.rules({ auditor: AUD, client: CLI }))}
+- Write the reply in the "Draft reply" box, and the to-dos, things to confirm and your confidence (high / medium / low) in the "Notes for reviewer" box.
+- Never edit the spreadsheet and never click Post. The team posts the replies.</pre></section>
+      <section class="section" aria-label="Team notes"><h3>Team notes</h3><div class="body" style="white-space:pre-wrap">${notes ? esc(notes) : `<span class="sub">None yet. Add standing facts in Settings (⚙).</span>`}</div></section>
+      <div class="toolbar"><select id="desk-scope">${opt("new", S.firstRun ? `Requests from the last ${RECENT_DAYS} days` : "New requests and follow-ups")}${opt("open", "All requests that aren't closed")}</select>
+        <span class="sub grow" style="text-align:right">${items.length} request${items.length === 1 ? "" : "s"}${items.length ? `, ${todo} without a draft` : ""}</span></div>
+      ${items.length ? items.map((i, n) => deskCard(i, n + 1, items.length)).join("") : `<div class="empty">No requests to draft. Pick “All requests that aren't closed” above to draft others.</div>`}
+      ${items.length ? `<div class="sub" style="margin:10px 0">End of the list. Review and post the drafts from the <button class="link" data-view="drafts">Drafts</button> tab.</div>` : ""}
+      <section class="section" aria-label="Full list for context">
+        <div class="row-actions" style="margin-top:0"><button data-desk-context>${S.deskContext ? "Hide the full list" : "Show the full list"}</button><span class="sub">Every row on every tab, as text, for context.</span></div>
+        ${S.deskContext ? `<pre class="prompt">${esc(Suggest.workbookContext(S.items, { auditor: AUD, client: CLI }))}</pre>` : ""}
+      </section>`;
   }
 
   function renderSettings() {
@@ -499,6 +579,18 @@
       return;
     }
     if (d.ai) { const i = S.items.find((x) => x.id === d.ai); return aiFill(i); }
+    if (d.copyPrompt !== undefined) {
+      const text = chromePrompt();
+      const done = () => { const c = $("copied"); if (c) c.textContent = "Copied. Paste it into Claude in Chrome."; };
+      (navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text) : Promise.reject())
+        .then(done, () => {
+          const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+          try { document.execCommand("copy"); done(); } catch (er) { banner("Couldn't copy. Open “Show the prompt” and copy it by hand.", "warn"); }
+          ta.remove();
+        });
+      return;
+    }
+    if (d.deskContext !== undefined) { S.deskContext = !S.deskContext; return render(); }
     if (d.discard) { delete S.drafts[d.discard]; delete S.draftMeta[d.discard]; saveDrafts(); return render(); }
     if (d.suggestNew !== undefined) return suggestFor(S.items.filter(isRequest));
     if (d.suggestRecent !== undefined) return suggestFor(OI.recent(S.items, RECENT_DAYS));
@@ -527,6 +619,18 @@
         const ta = $("draft"); if (ta) { ta.focus(); ta.setSelectionRange(pos, pos); }
       }, 450);
     }
+    if (e.target.classList && (e.target.classList.contains("desk-draft") || e.target.classList.contains("desk-notes"))) {
+      const id = e.target.dataset.id;
+      const m = S.draftMeta[id] || (S.draftMeta[id] = { source: "chrome", at: new Date().toISOString() });
+      if (e.target.classList.contains("desk-draft")) {
+        S.drafts[id] = e.target.value;
+        if (!m.source || m.source === "library") m.source = "chrome";
+        else if (m.source !== "chrome") m.edited = true;
+      } else m.reviewNotes = e.target.value;
+      saveDrafts();
+      const sv = document.querySelector(`[data-saved="${CSS.escape(id)}"]`); if (sv) sv.textContent = hasDraft(id) ? "Draft saved" : "";
+      $("n-drafts").textContent = draftIds().length || "";
+    }
     if (e.target.id === "q") {
       S.q = e.target.value;
       $("list").innerHTML = listHtml(filteredAll());
@@ -538,6 +642,7 @@
 
   document.addEventListener("change", (e) => {
     if (e.target.id === "sf") { S.stateFilter = e.target.value; render(); }
+    if (e.target.id === "desk-scope") { S.deskScope = e.target.value; render(); }
     if (e.target.id === "target") { S.targets[S.detail] = e.target.value; store.set("targets", S.targets); render(); }
     if (e.target.id === "set-auto") { S.settings.autoSuggest = e.target.checked; saveSettings(); }
     if (e.target.id === "set-ai") { S.settings.ai = e.target.checked; saveSettings(); render(); }
